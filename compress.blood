@@ -1,0 +1,771 @@
+/// PalmDOC LZ77 codec (zero-alloc decoder + hash-chain encoder), trailing record data
+/// stripping (`extra_record_data_flags`), HUFF/CDIC dictionary decoder, and CP1252/UTF-8 decoding.
+namespace mobi_ebook
+
+// ---------------------------------------------------------------------------
+// 1. Trailing Record Data Stripping (`extra_record_data_flags`)
+// ---------------------------------------------------------------------------
+
+/// Strip trailing record metadata bytes controlled by `MobiHeader.extra_record_data_flags`
+/// without allocating.
+///
+/// - Bits `1..15`: each set bit corresponds to one trailing data entry ending with a
+///   MOBI backward-encoded variable-width integer giving the entry's total byte size.
+/// - Bit `0`: multibyte UTF-8 overlap marker whose final byte encodes `(byte & 0x03) + 1`
+///   trailing bytes to remove.
+pub fn strip_trailing_data(record: [u8], extra_flags: u32) -> [u8] fails { MobiError } {
+    let end: u64 = record.len()
+    if extra_flags == 0u32 {
+        return record[0u64..end]
+    }
+
+    // Remove extra trailing entries for each set bit in bits 1..15.
+    let flags: u32 = extra_flags >> 1u32
+    while flags != 0u32 {
+        if (flags & 1u32) != 0u32 {
+            if end == 0u64 {
+                fail .InvalidTrailingData
+            }
+            let size: u64 = 0u64
+            let shift: u64 = 0u64
+            let p: u64 = end
+            let done: bool = false
+            while !done {
+                if p == 0u64 || shift >= 28u64 {
+                    fail .InvalidTrailingData
+                }
+                p -= 1u64
+                let b: u8 = record[p]
+                size = size | (((b & 0x7Fu8).to_u64()) << shift)
+                shift += 7u64
+                if (b & 0x80u8) != 0u8 {
+                    done = true
+                }
+            }
+            if size == 0u64 || size > end {
+                fail .InvalidTrailingData
+            }
+            end -= size
+        }
+        flags = flags >> 1u32
+    }
+
+    // Bit 0: multibyte character overlap at the end of the record (stripped last).
+    if (extra_flags & 1u32) != 0u32 {
+        if end == 0u64 {
+            fail .InvalidTrailingData
+        }
+        let mb_size: u64 = ((record[end - 1u64] & 0x03u8).to_u64()) + 1u64
+        if mb_size > end {
+            fail .InvalidTrailingData
+        }
+        end -= mb_size
+    }
+
+    record[0u64..end]
+}
+
+// ---------------------------------------------------------------------------
+// 2. PalmDOC LZ77 Decompression (Zero-Alloc over Pre-Sized `dst`)
+// ---------------------------------------------------------------------------
+
+/// Inner PalmDOC LZ77 decoder writing directly into a `SpareWriter`.
+@overflow(wrap)
+priv fn palmdoc_decompress_spare(
+    src: [u8],
+    stream_out_start: u64,
+    max_output_bytes: u64,
+    mut w: std.bytes.SpareWriter,
+) fails { MobiError } {
+    let p: u64 = 0u64
+    let n: u64 = src.len()
+
+    while p < n {
+        let b: u8 = src[p]
+        p += 1u64
+
+        if b == 0u8 || (b >= 0x09u8 && b <= 0x7Fu8) {
+            // Range 1 & 3: literal 0x00 or ASCII 0x09..=0x7F.
+            if w.remaining() < 1u64 {
+                fail .OutputTooLarge { needed: w.written_len() + 1u64, limit: max_output_bytes }
+            }
+            w.push(b)
+        } else if b <= 0x08u8 {
+            // Range 2: copy next 1..=8 bytes literally.
+            let lit_len: u64 = b.to_u64()
+            if n - p < lit_len {
+                fail .UnexpectedEof
+            }
+            if w.remaining() < lit_len {
+                fail .OutputTooLarge { needed: w.written_len() + lit_len, limit: max_output_bytes }
+            }
+            w.push_bytes(src[p..p + lit_len])
+            p += lit_len
+        } else if b <= 0xBFu8 {
+            // Range 4a: 2-byte LZ77 back-reference:
+            //   bits 15..14 = 10, bits 13..3 = distance (1..=2047), bits 2..0 = length - 3 (3..=10).
+            if p >= n {
+                fail .UnexpectedEof
+            }
+            let b2: u8 = src[p]
+            p += 1u64
+            let pair: u64 = (((b & 0x3Fu8).to_u64()) << 8u64) | b2.to_u64()
+            let dist: u64 = pair >> 3u64
+            let mlen: u64 = (pair & 7u64) + 3u64
+            let avail: u64 = w.total_len() - stream_out_start
+            if dist == 0u64 || dist > avail {
+                fail .InvalidPalmDocMatch { distance: dist, available: avail }
+            }
+            if w.remaining() < mlen {
+                fail .OutputTooLarge { needed: w.written_len() + mlen, limit: max_output_bytes }
+            }
+            w.copy_within(dist, mlen)
+        } else {
+            // Range 4b (0xC0..=0xFF): ASCII space followed by `b ^ 0x80`.
+            if w.remaining() < 2u64 {
+                fail .OutputTooLarge { needed: w.written_len() + 2u64, limit: max_output_bytes }
+            }
+            w.push(0x20u8)
+            w.push(b ^ 0x80u8)
+        }
+    }
+}
+
+/// Decompress a PalmDOC LZ77 payload from `src`, appending into `dst` and returning the
+/// number of bytes written.
+///
+/// Enforces `max_output_bytes` and isolates back-references to bytes produced by this call.
+/// Performs **zero heap allocations** (`@budget(max_heap_allocs: 0)`) whenever `dst` already
+/// has spare capacity `>= min(max_output_bytes, src.len() * 5 + 2)`. On any error, `dst` is
+/// rolled back to its pre-call length.
+pub fn palmdoc_decompress_into(
+    src: [u8],
+    mut dst: Vec<u8>,
+    max_output_bytes: u64,
+) -> u64 fails { MobiError } {
+    let start_len: u64 = dst.len()
+    let slen: u64 = src.len()
+    if slen == 0u64 {
+        return 0u64
+    }
+
+    // Mathematical worst-case PalmDOC expansion is 5x (2-byte back-ref -> 10 bytes) + 2 bytes.
+    let bound_cap: u64 = if max_output_bytes <= 2u64 || slen > (max_output_bytes - 2u64) / 5u64 {
+        max_output_bytes
+    } else {
+        slen * 5u64 + 2u64
+    }
+
+    errdefer {
+        dst.truncate(start_len)
+    }
+
+    let wrote: u64 = dst.write_spare_u8(bound_cap) { mut w =>
+        palmdoc_decompress_spare(src, start_len, max_output_bytes, mut w)?
+    }
+    wrote
+}
+
+/// Convenience wrapper allocating a fresh `Vec<u8>` and decompressing a PalmDOC LZ77 payload.
+pub fn palmdoc_decompress(src: [u8], max_output_bytes: u64) -> Vec<u8> fails { MobiError } {
+    let init_cap: u64 = if src.len() * 2u64 > max_output_bytes {
+        max_output_bytes
+    } else {
+        src.len() * 2u64
+    }
+    let out: Vec<u8> = Vec.with_capacity_u8(init_cap)
+    let _ = palmdoc_decompress_into(src, mut out, max_output_bytes)?
+    out
+}
+
+// ---------------------------------------------------------------------------
+// 3. PalmDOC LZ77 Compression (Hash-Chain Encoder)
+// ---------------------------------------------------------------------------
+
+const PALMDOC_HASH_SIZE: u64 = 4096u64
+const PALMDOC_HASH_MASK: u64 = 4095u64
+const PALMDOC_WIN_SIZE: u64 = 2048u64
+const PALMDOC_WIN_MASK: u64 = 2047u64
+const PALMDOC_MAX_DIST: u64 = 2047u64
+const PALMDOC_MIN_MATCH: u64 = 3u64
+const PALMDOC_MAX_MATCH: u64 = 10u64
+const PALMDOC_MAX_CHAIN: u64 = 16u64
+const PALMDOC_NO_POS: u32 = 0xFFFF_FFFFu32
+
+@inline(always)
+@overflow(wrap)
+priv fn palmdoc_hash3(b0: u8, b1: u8, b2: u8) -> u64 {
+    let v: u64 = (b0.to_u64() << 16u64) | (b1.to_u64() << 8u64) | b2.to_u64()
+    ((v * 0x1E35_A7BDu64) >> 20u64) & PALMDOC_HASH_MASK
+}
+
+@inline(always)
+priv fn needs_palmdoc_escape(b: u8) -> bool {
+    (b >= 0x01u8 && b <= 0x08u8) || b >= 0x80u8
+}
+
+/// Core PalmDOC LZ77 hash-chain compressor.
+/// When `compat_mode` is true, back-references only emit non-overlapping distances (`dist >= len`)
+/// and require `pos > encoded_written + 1`, ensuring full compatibility with legacy decoders
+/// (including upstream `mobi 0.8.0`) as well as spec-compliant Kindle/Calibre decoders.
+priv fn palmdoc_compress_impl(src: [u8], mut dst: Vec<u8>, compat_mode: bool) -> u64 {
+    let n: u64 = src.len()
+    let start_out: u64 = dst.len()
+    if n == 0u64 {
+        return 0u64
+    }
+
+    let head: Vec<u32> = Vec.filled<u32>(PALMDOC_HASH_SIZE, PALMDOC_NO_POS)
+    let prev: Vec<u32> = Vec.filled<u32>(PALMDOC_WIN_SIZE, PALMDOC_NO_POS)
+
+    let pos: u64 = 0u64
+    while pos < n {
+        let best_len: u64 = 0u64
+        let best_dist: u64 = 0u64
+
+        if n - pos >= PALMDOC_MIN_MATCH {
+            let h: u64 = palmdoc_hash3(src[pos], src[pos + 1u64], src[pos + 2u64])
+            let cand: u32 = head[h]
+            let encoded_so_far: u64 = dst.len() - start_out
+            let allow_match: bool = !compat_mode || pos > encoded_so_far + 2u64
+
+            if allow_match {
+                let max_mlen: u64 = if n - pos < PALMDOC_MAX_MATCH { n - pos } else { PALMDOC_MAX_MATCH }
+                let steps: u64 = 0u64
+                while cand != PALMDOC_NO_POS && steps < PALMDOC_MAX_CHAIN {
+                    let cpos: u64 = cand.to_u64()
+                    let dist: u64 = pos - cpos
+                    if dist == 0u64 || dist > PALMDOC_MAX_DIST {
+                        break
+                    }
+                    let limit_mlen: u64 = if compat_mode && dist < max_mlen { dist } else { max_mlen }
+                    if limit_mlen >= PALMDOC_MIN_MATCH
+                        && src[cpos] == src[pos]
+                        && src[cpos + 1u64] == src[pos + 1u64]
+                        && src[cpos + 2u64] == src[pos + 2u64]
+                    {
+                        let ml: u64 = 3u64
+                        while ml < limit_mlen && src[cpos + ml] == src[pos + ml] {
+                            ml += 1u64
+                        }
+                        if ml > best_len {
+                            best_len = ml
+                            best_dist = dist
+                            if best_len == max_mlen {
+                                break
+                            }
+                        }
+                    }
+                    cand = prev[cpos & PALMDOC_WIN_MASK]
+                    steps += 1u64
+                }
+            }
+
+            // Insert current position into hash chain.
+            prev[pos & PALMDOC_WIN_MASK] = head[h]
+            head[h] = pos.to_u32()
+        }
+
+        if best_len >= PALMDOC_MIN_MATCH {
+            let code: u64 = 0x8000u64 | (best_dist << 3u64) | (best_len - 3u64)
+            dst.push(((code >> 8u64) & 0xFFu64).to_u8())
+            dst.push((code & 0xFFu64).to_u8())
+            // Index intermediate positions covered by the match for better compression.
+            let k: u64 = 1u64
+            while k < best_len {
+                let ip: u64 = pos + k
+                if n - ip >= PALMDOC_MIN_MATCH {
+                    let ih: u64 = palmdoc_hash3(src[ip], src[ip + 1u64], src[ip + 2u64])
+                    prev[ip & PALMDOC_WIN_MASK] = head[ih]
+                    head[ih] = ip.to_u32()
+                }
+                k += 1u64
+            }
+            pos += best_len
+        } else {
+            let b: u8 = src[pos]
+            if b == 0x20u8 && pos + 1u64 < n && src[pos + 1u64] >= 0x40u8 && src[pos + 1u64] <= 0x7Fu8 {
+                // Space + printable/high-ASCII byte (0x40..=0x7F) packed into 1 byte (0xC0..=0xFF).
+                dst.push(src[pos + 1u64] ^ 0x80u8)
+                let ip: u64 = pos + 1u64
+                if n - ip >= PALMDOC_MIN_MATCH {
+                    let ih: u64 = palmdoc_hash3(src[ip], src[ip + 1u64], src[ip + 2u64])
+                    prev[ip & PALMDOC_WIN_MASK] = head[ih]
+                    head[ih] = ip.to_u32()
+                }
+                pos += 2u64
+            } else if needs_palmdoc_escape(b) {
+                // Run of 1..=8 escaped bytes prefixed by length byte 0x01..=0x08.
+                let run: u64 = 1u64
+                while run < 8u64 && pos + run < n && needs_palmdoc_escape(src[pos + run]) {
+                    run += 1u64
+                }
+                dst.push(run.to_u8())
+                let j: u64 = 0u64
+                while j < run {
+                    dst.push(src[pos + j])
+                    if j > 0u64 && n - (pos + j) >= PALMDOC_MIN_MATCH {
+                        let ip: u64 = pos + j
+                        let ih: u64 = palmdoc_hash3(src[ip], src[ip + 1u64], src[ip + 2u64])
+                        prev[ip & PALMDOC_WIN_MASK] = head[ih]
+                        head[ih] = ip.to_u32()
+                    }
+                    j += 1u64
+                }
+                pos += run
+            } else {
+                dst.push(b)
+                pos += 1u64
+            }
+        }
+    }
+
+    dst.len() - start_out
+}
+
+/// Compress `src` using canonical PalmDOC LZ77 into `dst`, returning the bytes written.
+pub fn palmdoc_compress_into(src: [u8], mut dst: Vec<u8>) -> u64 {
+    palmdoc_compress_impl(src, mut dst, false)
+}
+
+/// Compress `src` using PalmDOC LZ77 with legacy-decoder safety constraints (`dist >= len`
+/// and `pos > encoded_written + 2`, interoperable with `mobi 0.8.0`).
+pub fn palmdoc_compress_compat_into(src: [u8], mut dst: Vec<u8>) -> u64 {
+    palmdoc_compress_impl(src, mut dst, true)
+}
+
+/// Convenience wrapper compressing `src` with PalmDOC LZ77 into a newly allocated `Vec<u8>`.
+pub fn palmdoc_compress(src: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity_u8(src.len())
+    let _ = palmdoc_compress_impl(src, mut out, false)
+    out
+}
+
+/// Convenience wrapper compressing `src` with legacy-compatible PalmDOC LZ77.
+pub fn palmdoc_compress_compat(src: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity_u8(src.len())
+    let _ = palmdoc_compress_impl(src, mut out, true)
+    out
+}
+
+// ---------------------------------------------------------------------------
+// 4. HUFF/CDIC Dictionary Decoder (Compression = 17480)
+// ---------------------------------------------------------------------------
+
+const CDIC_STATE_COMPRESSED: u8 = 0u8
+const CDIC_STATE_RESOLVED: u8 = 1u8
+const CDIC_STATE_IN_PROGRESS: u8 = 2u8
+
+/// Mobipocket HUFF/CDIC dictionary decoder (`Compression.HuffCdic`, `17480`).
+///
+/// Parses the `"HUFF"` header (`dict1` 256-entry lookup table and `dict2` 32-entry
+/// mincode/maxcode table) plus one or more `"CDIC"` phrase dictionary records, and
+/// decompresses text records with cycle detection, recursion-depth capping, and
+/// anti-zip-bomb output bounds.
+pub struct HuffCdicDecoder {
+    priv dict1_code_len: Vec<u8>
+    priv dict1_term: Vec<u8>
+    priv dict1_max_code: Vec<u32>
+    priv min_codes: Vec<u32>
+    priv max_codes: Vec<u32>
+    priv dict_bytes: Vec<Vec<u8>>
+    priv dict_state: Vec<u8>
+    priv limits: MobiLimits
+}
+
+/// Load a `"HUFF"` record and initialize an empty CDIC phrase table.
+pub fn HuffCdicDecoder.from_huff(huff: [u8], limits: MobiLimits) -> HuffCdicDecoder fails { MobiError } {
+    let n: u64 = huff.len()
+    if n < 24u64 {
+        fail .InvalidHuffHeader
+    }
+    let magic: u32 = std.bytes.load_u32_be(huff, 0u64)
+    let hdr_len: u32 = std.bytes.load_u32_be(huff, 4u64)
+    if magic != HUFF_MAGIC || hdr_len != 0x18u32 {
+        fail .InvalidHuffHeader
+    }
+    let cache_offset: u64 = std.bytes.load_u32_be(huff, 8u64).to_u64()
+    let base_offset: u64 = std.bytes.load_u32_be(huff, 12u64).to_u64()
+
+    // dict1: 256 entries * 4B = 1024B; dict2: 32 pairs * 8B = 256B.
+    if cache_offset > n || n - cache_offset < 1024u64 {
+        fail .InvalidHuffHeader
+    }
+    if base_offset > n || n - base_offset < 256u64 {
+        fail .InvalidHuffHeader
+    }
+
+    let dict1_code_len: Vec<u8> = Vec.with_capacity<u8>(256u64)
+    let dict1_term: Vec<u8> = Vec.with_capacity<u8>(256u64)
+    let dict1_max_code: Vec<u32> = Vec.with_capacity<u32>(256u64)
+
+    let i: u64 = 0u64
+    while i < 256u64 {
+        let v: u32 = std.bytes.load_u32_be(huff, cache_offset + i * 4u64)
+        let code_len: u8 = (v & 0x1Fu32).to_u8()
+        let term: bool = (v & 0x80u32) != 0u32
+        let raw_max: u64 = (v >> 8u32).to_u64()
+        if code_len == 0u8 || code_len > 32u8 {
+            fail .HuffCodeLenOutOfBounds { code_len }
+        }
+        if code_len <= 8u8 && !term {
+            fail .HuffBadTerm { code_len }
+        }
+        let shift: u64 = 32u64 - code_len.to_u64()
+        let shifted: u64 = (raw_max + 1u64) << shift
+        let max_code: u32 = if shifted == 0u64 {
+            0u32
+        } else if shifted - 1u64 > 0xFFFF_FFFFu64 {
+            0xFFFF_FFFFu32
+        } else {
+            (shifted - 1u64).to_u32()
+        }
+        dict1_code_len.push(code_len)
+        dict1_term.push(if term { 1u8 } else { 0u8 })
+        dict1_max_code.push(max_code)
+        i += 1u64
+    }
+
+    let min_codes: Vec<u32> = Vec.filled<u32>(33u64, 0u32)
+    let max_codes: Vec<u32> = Vec.filled<u32>(33u64, 0xFFFF_FFFFu32)
+
+    let cl: u64 = 1u64
+    while cl <= 32u64 {
+        let pos: u64 = base_offset + (cl - 1u64) * 8u64
+        let raw_min: u64 = std.bytes.load_u32_be(huff, pos).to_u64()
+        let raw_max: u64 = std.bytes.load_u32_be(huff, pos + 4u64).to_u64()
+        let shift: u64 = 32u64 - cl
+        let min_shifted: u64 = (raw_min << shift) & 0xFFFF_FFFFu64
+        let max_plus: u64 = (raw_max + 1u64) << shift
+        let max_clamped: u64 = if max_plus == 0u64 {
+            0u64
+        } else if max_plus - 1u64 > 0xFFFF_FFFFu64 {
+            0xFFFF_FFFFu64
+        } else {
+            max_plus - 1u64
+        }
+        min_codes[cl] = min_shifted.to_u32()
+        max_codes[cl] = max_clamped.to_u32()
+        cl += 1u64
+    }
+
+    HuffCdicDecoder {
+        dict1_code_len,
+        dict1_term,
+        dict1_max_code,
+        min_codes,
+        max_codes,
+        dict_bytes: Vec.new<Vec<u8>>(),
+        dict_state: Vec.new<u8>(),
+        limits,
+    }
+}
+
+/// Append all phrase entries from a single `"CDIC"` record into the decoder dictionary.
+pub fn HuffCdicDecoder.add_cdic(mut dec: HuffCdicDecoder, cdic: [u8]) fails { MobiError } {
+    let n: u64 = cdic.len()
+    if n < 16u64 {
+        fail .InvalidCdicHeader
+    }
+    let magic: u32 = std.bytes.load_u32_be(cdic, 0u64)
+    let hdr_len: u32 = std.bytes.load_u32_be(cdic, 4u64)
+    if magic != CDIC_MAGIC || hdr_len != 0x10u32 {
+        fail .InvalidCdicHeader
+    }
+    let num_phrases: u32 = std.bytes.load_u32_be(cdic, 8u64)
+    let bits: u32 = std.bytes.load_u32_be(cdic, 12u64)
+    if bits > 24u32 {
+        fail .InvalidCdicHeader
+    }
+
+    let current_len: u64 = dec.dict_state.len()
+    if current_len >= num_phrases.to_u64() {
+        return
+    }
+    let rem: u64 = num_phrases.to_u64() - current_len
+    let max_in_rec: u64 = 1u64 << bits.to_u64()
+    let count: u64 = if max_in_rec < rem { max_in_rec } else { rem }
+
+    if current_len + count > dec.limits.max_huff_dict_entries.to_u64() {
+        fail .HuffDictTooLarge {
+            entries: (current_len + count).to_u32(),
+            limit: dec.limits.max_huff_dict_entries,
+        }
+    }
+    if n - 16u64 < count * 2u64 {
+        fail .InvalidCdicHeader
+    }
+
+    let i: u64 = 0u64
+    while i < count {
+        let rel_off: u64 = std.bytes.load_u16_be(cdic, 16u64 + i * 2u64).to_u64()
+        let entry_pos: u64 = 16u64 + rel_off
+        if entry_pos > n || n - entry_pos < 2u64 {
+            fail .InvalidCdicHeader
+        }
+        let header_word: u16 = std.bytes.load_u16_be(cdic, entry_pos)
+        let resolved: bool = (header_word & 0x8000u16) != 0u16
+        let blen: u64 = (header_word & 0x7FFFu16).to_u64()
+        let data_start: u64 = entry_pos + 2u64
+        if blen > n - data_start {
+            fail .InvalidCdicHeader
+        }
+        let phrase: Vec<u8> = Vec.with_capacity_u8(blen)
+        phrase.push_bytes(cdic[data_start..data_start + blen])
+        dec.dict_bytes.push(move phrase)
+        dec.dict_state.push(if resolved { CDIC_STATE_RESOLVED } else { CDIC_STATE_COMPRESSED })
+        i += 1u64
+    }
+}
+
+/// Number of dictionary phrases currently loaded into this HUFF/CDIC decoder.
+pub fn HuffCdicDecoder.dict_len(dec: HuffCdicDecoder) -> u64 {
+    dec.dict_state.len()
+}
+
+/// Read 32 big-endian bits from `src` starting at `bit_pos`, zero-padding past EOF.
+@inline(always)
+priv fn read_be32_at_bit(src: [u8], bit_pos: u64) -> u32 {
+    let n: u64 = src.len()
+    let byte_idx: u64 = bit_pos >> 3u64
+    let bit_off: u64 = bit_pos & 7u64
+    let b0: u64 = if byte_idx < n { src[byte_idx].to_u64() } else { 0u64 }
+    let b1: u64 = if byte_idx + 1u64 < n { src[byte_idx + 1u64].to_u64() } else { 0u64 }
+    let b2: u64 = if byte_idx + 2u64 < n { src[byte_idx + 2u64].to_u64() } else { 0u64 }
+    let b3: u64 = if byte_idx + 3u64 < n { src[byte_idx + 3u64].to_u64() } else { 0u64 }
+    let b4: u64 = if byte_idx + 4u64 < n { src[byte_idx + 4u64].to_u64() } else { 0u64 }
+    let w: u64 = (b0 << 32u64) | (b1 << 24u64) | (b2 << 16u64) | (b3 << 8u64) | b4
+    ((w >> (8u64 - bit_off)) & 0xFFFF_FFFFu64).to_u32()
+}
+
+/// Recursive HUFF/CDIC decompression with cycle detection, depth guard, and output cap.
+priv fn huff_unpack_recursive(
+    mut dec: HuffCdicDecoder,
+    src: [u8],
+    depth: u32,
+    mut dst: Vec<u8>,
+    max_total_out: u64,
+) fails { MobiError } {
+    if depth > dec.limits.max_huff_depth {
+        fail .HuffRecursionDepthExceeded { depth, limit: dec.limits.max_huff_depth }
+    }
+    let total_bits: u64 = src.len() * 8u64
+    let bit_pos: u64 = 0u64
+    let dict_count: u64 = dec.dict_state.len()
+
+    while bit_pos < total_bits {
+        let code: u32 = read_be32_at_bit(src, bit_pos)
+        let top8: u64 = (code >> 24u32).to_u64()
+        let code_len: u64 = dec.dict1_code_len[top8].to_u64()
+        let term: bool = dec.dict1_term[top8] != 0u8
+        let max_code: u64 = dec.dict1_max_code[top8].to_u64()
+        let code_u64: u64 = code.to_u64()
+
+        if !term {
+            while code_len < 32u64 && code_u64 < dec.min_codes[code_len].to_u64() {
+                code_len += 1u64
+            }
+            if code_len > 32u64 || code_u64 < dec.min_codes[code_len].to_u64() {
+                fail .HuffInvalidDictionaryIndex { index: 0u32, dict_len: dict_count.to_u32() }
+            }
+            max_code = dec.max_codes[code_len].to_u64()
+        }
+
+        if code_len == 0u64 || code_len > 32u64 || code_u64 > max_code {
+            fail .HuffInvalidDictionaryIndex { index: 0u32, dict_len: dict_count.to_u32() }
+        }
+        let idx: u64 = (max_code - code_u64) >> (32u64 - code_len)
+        if idx >= dict_count {
+            fail .HuffInvalidDictionaryIndex { index: idx.to_u32(), dict_len: dict_count.to_u32() }
+        }
+
+        let st: u8 = dec.dict_state[idx]
+        if st == CDIC_STATE_IN_PROGRESS {
+            fail .HuffInvalidDictionaryIndex { index: idx.to_u32(), dict_len: dict_count.to_u32() }
+        }
+        if st == CDIC_STATE_COMPRESSED {
+            dec.dict_state[idx] = CDIC_STATE_IN_PROGRESS
+            let raw_phrase: Vec<u8> = dec.dict_bytes[idx].clone()
+            let expanded: Vec<u8> = Vec.new<u8>()
+            huff_unpack_recursive(mut dec, raw_phrase.view_of(), depth + 1u32, mut expanded, max_total_out)?
+            dec.dict_bytes[idx] = expanded
+            dec.dict_state[idx] = CDIC_STATE_RESOLVED
+        }
+
+        let phrase_len: u64 = dec.dict_bytes[idx].len()
+        if phrase_len > max_total_out - dst.len() {
+            fail .OutputTooLarge { needed: dst.len() + phrase_len, limit: max_total_out }
+        }
+        dst.push_bytes(dec.dict_bytes[idx].view_of())
+        bit_pos += code_len
+    }
+}
+
+/// Decompress one HUFF/CDIC record into `dst`, returning bytes appended.
+pub fn HuffCdicDecoder.decompress_record_into(
+    mut dec: HuffCdicDecoder,
+    src: [u8],
+    mut dst: Vec<u8>,
+    max_output_bytes: u64,
+) -> u64 fails { MobiError } {
+    let start_len: u64 = dst.len()
+    let max_total: u64 = if std.u64.MAX - start_len < max_output_bytes {
+        std.u64.MAX
+    } else {
+        start_len + max_output_bytes
+    }
+    errdefer {
+        dst.truncate(start_len)
+    }
+    huff_unpack_recursive(mut dec, src, 0u32, mut dst, max_total)?
+    dst.len() - start_len
+}
+
+// ---------------------------------------------------------------------------
+// 5. Windows-1252 (CP1252) & UTF-8 Text Decoding
+// ---------------------------------------------------------------------------
+
+/// Official WHATWG Windows-1252 mapping for bytes `0x80..=0xFF` (`0` = undefined slot).
+priv const CP1252_HIGH: [u32; 128] = [
+    0x20ACu32, 0x0000u32, 0x201Au32, 0x0192u32, 0x201Eu32, 0x2026u32, 0x2020u32, 0x2021u32,
+    0x02C6u32, 0x2030u32, 0x0160u32, 0x2039u32, 0x0152u32, 0x0000u32, 0x017Du32, 0x0000u32,
+    0x0000u32, 0x2018u32, 0x2019u32, 0x201Cu32, 0x201Du32, 0x2022u32, 0x2013u32, 0x2014u32,
+    0x02DCu32, 0x2122u32, 0x0161u32, 0x203Au32, 0x0153u32, 0x0000u32, 0x017Eu32, 0x0178u32,
+    0x00A0u32, 0x00A1u32, 0x00A2u32, 0x00A3u32, 0x00A4u32, 0x00A5u32, 0x00A6u32, 0x00A7u32,
+    0x00A8u32, 0x00A9u32, 0x00AAu32, 0x00ABu32, 0x00ACu32, 0x00ADu32, 0x00AEu32, 0x00AFu32,
+    0x00B0u32, 0x00B1u32, 0x00B2u32, 0x00B3u32, 0x00B4u32, 0x00B5u32, 0x00B6u32, 0x00B7u32,
+    0x00B8u32, 0x00B9u32, 0x00BAu32, 0x00BBu32, 0x00BCu32, 0x00BDu32, 0x00BEu32, 0x00BFu32,
+    0x00C0u32, 0x00C1u32, 0x00C2u32, 0x00C3u32, 0x00C4u32, 0x00C5u32, 0x00C6u32, 0x00C7u32,
+    0x00C8u32, 0x00C9u32, 0x00CAu32, 0x00CBu32, 0x00CCu32, 0x00CDu32, 0x00CEu32, 0x00CFu32,
+    0x00D0u32, 0x00D1u32, 0x00D2u32, 0x00D3u32, 0x00D4u32, 0x00D5u32, 0x00D6u32, 0x00D7u32,
+    0x00D8u32, 0x00D9u32, 0x00DAu32, 0x00DBu32, 0x00DCu32, 0x00DDu32, 0x00DEu32, 0x00DFu32,
+    0x00E0u32, 0x00E1u32, 0x00E2u32, 0x00E3u32, 0x00E4u32, 0x00E5u32, 0x00E6u32, 0x00E7u32,
+    0x00E8u32, 0x00E9u32, 0x00EAu32, 0x00EBu32, 0x00ECu32, 0x00EDu32, 0x00EEu32, 0x00EFu32,
+    0x00F0u32, 0x00F1u32, 0x00F2u32, 0x00F3u32, 0x00F4u32, 0x00F5u32, 0x00F6u32, 0x00F7u32,
+    0x00F8u32, 0x00F9u32, 0x00FAu32, 0x00FBu32, 0x00FCu32, 0x00FDu32, 0x00FEu32, 0x00FFu32,
+]
+
+@inline(always)
+priv fn push_utf8_scalar(mut dst: Vec<u8>, cp: u32) {
+    if cp < 0x80u32 {
+        dst.push(cp.to_u8())
+    } else if cp < 0x800u32 {
+        dst.push((0xC0u32 | (cp >> 6u32)).to_u8())
+        dst.push((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else if cp < 0x10000u32 {
+        dst.push((0xE0u32 | (cp >> 12u32)).to_u8())
+        dst.push((0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8())
+        dst.push((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else {
+        dst.push((0xF0u32 | (cp >> 18u32)).to_u8())
+        dst.push((0x80u32 | ((cp >> 12u32) & 0x3Fu32)).to_u8())
+        dst.push((0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8())
+        dst.push((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    }
+}
+
+/// Decode Windows-1252 (CP1252) bytes from `src` into UTF-8 bytes appended to `dst`.
+/// When `strict` is true, undefined CP1252 bytes (`0x81`, `0x8D`, `0x8F`, `0x90`, `0x9D`)
+/// fail with `MobiError.InvalidCp1252`; otherwise they emit U+FFFD (`EF BF BD`).
+pub fn decode_cp1252_into(src: [u8], mut dst: Vec<u8>, strict: bool) -> u64 fails { MobiError } {
+    let start_len: u64 = dst.len()
+    let i: u64 = 0u64
+    let n: u64 = src.len()
+    while i < n {
+        let b: u8 = src[i]
+        if b < 0x80u8 {
+            dst.push(b)
+        } else {
+            let cp: u32 = CP1252_HIGH[(b - 0x80u8).to_u64()]
+            if cp == 0u32 {
+                if strict {
+                    dst.truncate(start_len)
+                    fail .InvalidCp1252 { byte: b }
+                }
+                push_utf8_scalar(mut dst, 0xFFFDu32)
+            } else {
+                push_utf8_scalar(mut dst, cp)
+            }
+        }
+        i += 1u64
+    }
+    dst.len() - start_len
+}
+
+/// Decode UTF-8 bytes lossily, replacing invalid sequences with U+FFFD (`EF BF BD`).
+pub fn decode_utf8_lossy_into(src: [u8], mut dst: Vec<u8>) -> u64 {
+    let start_len: u64 = dst.len()
+    if std.bytes.is_valid_utf8(src) {
+        dst.push_bytes(src)
+        return dst.len() - start_len
+    }
+    let i: u64 = 0u64
+    let n: u64 = src.len()
+    while i < n {
+        let step_res: Result<u64, std.Malformed> = try std.bytes.utf8_step(src, i)
+        match step_res {
+            .Ok(step) => {
+                dst.push_bytes(src[i..i + step])
+                i += step
+            }
+            .Err(_) => {
+                push_utf8_scalar(mut dst, 0xFFFDu32)
+                i += 1u64
+            }
+        }
+    }
+    dst.len() - start_len
+}
+
+/// Convert `raw` bytes using `encoding` (`Utf8` or `Cp1252`) to a strict Blood `str`.
+pub fn decode_text_bytes(raw: [u8], encoding: TextEncoding) -> str fails { MobiError } {
+    match encoding {
+        .Cp1252 => {
+            let out: Vec<u8> = Vec.with_capacity_u8(raw.len())
+            let _ = decode_cp1252_into(raw, mut out, true)?
+            let b: std.bytes.Bytes = std.bytes.Bytes.from_vec(move out)
+            b.into_str() catch { std.Malformed { .. } => fail .InvalidUtf8 }
+        }
+        .Utf8 | .Unknown { .. } => {
+            std.bytes.to_str(raw) catch { std.Malformed { .. } => fail .InvalidUtf8 }
+        }
+    }
+}
+
+/// Decode Windows-1252 (CP1252) bytes lossily into UTF-8 bytes appended to `dst`,
+/// mapping undefined slots (`0x81`, `0x8D`, `0x8F`, `0x90`, `0x9D`) to U+FFFD.
+pub fn decode_cp1252_lossy_into(src: [u8], mut dst: Vec<u8>) -> u64 {
+    let start_len: u64 = dst.len()
+    let i: u64 = 0u64
+    let n: u64 = src.len()
+    while i < n {
+        let b: u8 = src[i]
+        if b < 0x80u8 {
+            dst.push(b)
+        } else {
+            let cp: u32 = CP1252_HIGH[(b - 0x80u8).to_u64()]
+            if cp == 0u32 {
+                push_utf8_scalar(mut dst, 0xFFFDu32)
+            } else {
+                push_utf8_scalar(mut dst, cp)
+            }
+        }
+        i += 1u64
+    }
+    dst.len() - start_len
+}
+
+/// Convert `raw` bytes using `encoding` (`Utf8` or `Cp1252`) to a lossy Blood `str`.
+pub fn decode_text_bytes_lossy(raw: [u8], encoding: TextEncoding) -> str {
+    let out: Vec<u8> = Vec.with_capacity_u8(raw.len())
+    match encoding {
+        .Cp1252 => {
+            let _ = decode_cp1252_lossy_into(raw, mut out)
+        }
+        .Utf8 | .Unknown { .. } => {
+            let _ = decode_utf8_lossy_into(raw, mut out)
+        }
+    }
+    let b: std.bytes.Bytes = std.bytes.Bytes.from_vec(move out)
+    b.into_str_lossy()
+}

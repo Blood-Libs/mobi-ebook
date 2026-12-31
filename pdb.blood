@@ -1,0 +1,280 @@
+/// Zero-allocation PalmDB (PDB) container header, record table, and streaming record iterator.
+namespace mobi_ebook
+
+/// Parsed 78-byte PalmDB (PDB) container header (excluding the 32-byte name slice,
+/// which is exposed zero-copy via `PdbView.name()` and `PdbView.name_raw()`).
+@derive(Copy, Eq, Show)
+pub struct PdbHeader {
+    pub attributes: u16
+    pub version: u16
+    pub creation_date: u32
+    pub modification_date: u32
+    pub last_backup_date: u32
+    pub modification_number: u32
+    pub app_info_id: u32
+    pub sort_info_id: u32
+    pub type_id: u32
+    pub creator_id: u32
+    pub unique_id_seed: u32
+    pub next_record_list_id: u32
+    pub num_records: u16
+    pub gap_bytes: u16
+}
+
+/// 8-byte PalmDB record table entry (`offset: u32 BE`, `attributes: u8`, `unique_id: 24-bit BE`).
+@derive(Copy, Eq, Show)
+pub struct RecordInfo {
+    pub offset: u32
+    pub attributes: u8
+    pub unique_id: u32
+}
+
+/// Zero-copy slice of a single PalmDB record together with its index and metadata.
+@derive(Copy, Eq)
+pub struct RecordSlice {
+    pub index: u16
+    pub info: RecordInfo
+    pub data: [u8]
+}
+
+/// Zero-allocation validated view over a PalmDB (`.pdb` / `.prc` / `.mobi`) byte buffer.
+@derive(Copy)
+pub struct PdbView {
+    pub data: [u8]
+    pub header: PdbHeader
+}
+
+/// Zero-allocation streaming iterator over PalmDB records (compact 32-byte `Copy` struct).
+@derive(Copy)
+pub struct RecordIter {
+    priv data: [u8]
+    priv total_records: u32
+    priv index: u32
+    priv end: u32
+}
+
+/// Returns true if `type_id` is an accepted e-book PalmDB type (`"BOOK"`, `"TEXt"`, or `"TEXT"`).
+pub fn is_ebook_pdb_type(type_id: u32) -> bool {
+    type_id == PDB_TYPE_BOOK || type_id == PDB_TYPE_TEXT_LOWER || type_id == PDB_TYPE_TEXT_UPPER
+}
+
+/// Returns true if `creator_id` is an accepted e-book PalmDB creator (`"MOBI"`, `"REAd"`, or `"READ"`).
+pub fn is_ebook_pdb_creator(creator_id: u32) -> bool {
+    creator_id == PDB_CREATOR_MOBI
+        || creator_id == PDB_CREATOR_READ_LOWER
+        || creator_id == PDB_CREATOR_READ_UPPER
+}
+
+/// Check if the 32-byte PDB header name indicates an Amazon Topaz (`"TPZ"`) or KFX (`"\xEADRMION\xEE"`) file.
+priv fn check_unsupported_amazon_magic(data: [u8]) fails { MobiError } {
+    if data.len() >= 3u64 && data[0u64] == 0x54u8 && data[1u64] == 0x50u8 && data[2u64] == 0x5Au8 {
+        fail .TopazFormat
+    }
+    if data.len() >= 8u64
+        && data[0u64] == 0xEAu8
+        && data[1u64] == 0x44u8
+        && data[2u64] == 0x52u8
+        && data[3u64] == 0x4Du8
+        && data[4u64] == 0x49u8
+        && data[5u64] == 0x4Fu8
+        && data[6u64] == 0x4Eu8
+        && data[7u64] == 0xEEu8
+    {
+        fail .KfxFormat
+    }
+}
+
+/// Parse and validate any PalmDB container without allocating on the heap.
+/// Validates the 78-byte header, full record table bounds, offset bounds, and offset monotonicity.
+pub fn PdbView.parse(data: [u8]) -> PdbView fails { MobiError } {
+    let n: u64 = data.len()
+    if n < PDB_HEADER_SIZE {
+        check_unsupported_amazon_magic(data)?
+        fail .UnexpectedEof
+    }
+    check_unsupported_amazon_magic(data)?
+
+    let attributes: u16 = std.bytes.load_u16_be(data, 32u64)
+    let version: u16 = std.bytes.load_u16_be(data, 34u64)
+    let creation_date: u32 = std.bytes.load_u32_be(data, 36u64)
+    let modification_date: u32 = std.bytes.load_u32_be(data, 40u64)
+    let last_backup_date: u32 = std.bytes.load_u32_be(data, 44u64)
+    let modification_number: u32 = std.bytes.load_u32_be(data, 48u64)
+    let app_info_id: u32 = std.bytes.load_u32_be(data, 52u64)
+    let sort_info_id: u32 = std.bytes.load_u32_be(data, 56u64)
+    let type_id: u32 = std.bytes.load_u32_be(data, 60u64)
+    let creator_id: u32 = std.bytes.load_u32_be(data, 64u64)
+    let unique_id_seed: u32 = std.bytes.load_u32_be(data, 68u64)
+    let next_record_list_id: u32 = std.bytes.load_u32_be(data, 72u64)
+    let num_records: u16 = std.bytes.load_u16_be(data, 76u64)
+
+    let count: u64 = num_records.to_u64()
+    let table_bytes: u64 = count * PDB_RECORD_INFO_SIZE
+    let table_end: u64 = PDB_HEADER_SIZE + table_bytes
+    if table_end > n {
+        fail .UnexpectedEof
+    }
+
+    let prev_offset: u32 = 0u32
+    let first_offset: u32 = 0u32
+    let i: u64 = 0u64
+    while i < count {
+        let entry_pos: u64 = PDB_HEADER_SIZE + i * PDB_RECORD_INFO_SIZE
+        let offset: u32 = std.bytes.load_u32_be(data, entry_pos)
+        if offset.to_u64() > n {
+            fail .RecordOffsetOutOfBounds { index: i.to_u16(), offset, file_len: n }
+        }
+        if i == 0u64 {
+            first_offset = offset
+        } else if offset < prev_offset {
+            fail .NonAscendingRecordOffset { index: i.to_u16(), prev: prev_offset, current: offset }
+        }
+        prev_offset = offset
+        i += 1u64
+    }
+
+    let gap_bytes: u16 = if n >= table_end + 2u64 && (count == 0u64 || first_offset.to_u64() >= table_end + 2u64) {
+        std.bytes.load_u16_be(data, table_end)
+    } else {
+        0u16
+    }
+
+    let header: PdbHeader = PdbHeader {
+        attributes,
+        version,
+        creation_date,
+        modification_date,
+        last_backup_date,
+        modification_number,
+        app_info_id,
+        sort_info_id,
+        type_id,
+        creator_id,
+        unique_id_seed,
+        next_record_list_id,
+        num_records,
+        gap_bytes,
+    }
+    PdbView { data, header }
+}
+
+/// Parse and validate a PalmDB container strictly as an e-book (`"BOOK"`/`"TEXt"`/`"TEXT"` and
+/// `"MOBI"`/`"REAd"`/`"READ"`), requiring at least one record and zero heap allocations.
+pub fn PdbView.parse_ebook(data: [u8]) -> PdbView fails { MobiError } {
+    let view: PdbView = PdbView.parse(data)?
+    if !is_ebook_pdb_type(view.header.type_id) {
+        fail .InvalidPdbType { type_id: view.header.type_id }
+    }
+    if !is_ebook_pdb_creator(view.header.creator_id) {
+        fail .InvalidPdbCreator { creator_id: view.header.creator_id }
+    }
+    if view.header.num_records == 0u16 {
+        fail .NoRecords
+    }
+    let table_end: u64 = PDB_HEADER_SIZE + view.header.num_records.to_u64() * PDB_RECORD_INFO_SIZE
+    let rec0: RecordInfo = view.record_info(0u32)?
+    if rec0.offset.to_u64() < table_end {
+        fail .RecordOffsetOutOfBounds { index: 0u16, offset: rec0.offset, file_len: data.len() }
+    }
+    view
+}
+
+/// Raw 32-byte database name field from the PalmDB header (including NUL padding).
+pub fn PdbView.name_raw(v: PdbView) -> [u8] {
+    v.data[0u64..32u64]
+}
+
+/// NUL-trimmed database name slice from the 32-byte PalmDB header field.
+pub fn PdbView.name(v: PdbView) -> [u8] {
+    let end: u64 = std.bytes.find_byte(v.data, 0u64, 32u64, 0u8)
+    v.data[0u64..end]
+}
+
+/// Total number of records declared in the PalmDB header.
+pub fn PdbView.record_count(v: PdbView) -> u16 {
+    v.header.num_records
+}
+
+/// Read the 8-byte `RecordInfo` entry for `index` in O(1) with zero allocations.
+pub fn PdbView.record_info(v: PdbView, index: u32) -> RecordInfo fails { MobiError } {
+    let count: u32 = v.header.num_records.to_u32()
+    if index >= count {
+        fail .InvalidRecordIndex { index, count: v.header.num_records }
+    }
+    let pos: u64 = PDB_HEADER_SIZE + index.to_u64() * PDB_RECORD_INFO_SIZE
+    let offset: u32 = std.bytes.load_u32_be(v.data, pos)
+    let attributes: u8 = v.data[pos + 4u64]
+    let unique_id: u32 = std.bytes.load_u24_be(v.data, pos + 5u64)
+    RecordInfo { offset, attributes, unique_id }
+}
+
+/// Return the zero-copy byte slice for record `index`.
+pub fn PdbView.record_bytes(v: PdbView, index: u32) -> [u8] fails { MobiError } {
+    let count: u32 = v.header.num_records.to_u32()
+    if index >= count {
+        fail .InvalidRecordIndex { index, count: v.header.num_records }
+    }
+    let pos: u64 = PDB_HEADER_SIZE + index.to_u64() * PDB_RECORD_INFO_SIZE
+    let start: u64 = std.bytes.load_u32_be(v.data, pos).to_u64()
+    let end: u64 = if index + 1u32 < count {
+        std.bytes.load_u32_be(v.data, pos + PDB_RECORD_INFO_SIZE).to_u64()
+    } else {
+        v.data.len()
+    }
+    if start > end || end > v.data.len() {
+        fail .RecordOffsetOutOfBounds { index: index.to_u16(), offset: start.to_u32(), file_len: v.data.len() }
+    }
+    v.data[start..end]
+}
+
+/// Return a zero-allocation iterator over all records in the PalmDB container.
+pub fn PdbView.records(v: PdbView) -> RecordIter {
+    let total: u32 = v.header.num_records.to_u32()
+    RecordIter { data: v.data, total_records: total, index: 0u32, end: total }
+}
+
+/// Return a zero-allocation iterator over the half-open record range `[start, end)`.
+/// Bounds are safely clamped to `v.header.num_records`.
+pub fn PdbView.records_range(v: PdbView, start: u32, end: u32) -> RecordIter {
+    let total: u32 = v.header.num_records.to_u32()
+    let s: u32 = if start > total { total } else { start }
+    let e: u32 = if end > total { total } else { end }
+    let final_e: u32 = if e < s { s } else { e }
+    RecordIter { data: v.data, total_records: total, index: s, end: final_e }
+}
+
+/// Number of records remaining in this iterator.
+pub fn RecordIter.remaining(it: RecordIter) -> u32 {
+    if it.end > it.index { it.end - it.index } else { 0u32 }
+}
+
+/// Advance the iterator and yield the next zero-copy `RecordSlice`.
+pub fn RecordIter.next(mut it: RecordIter) -> Option<RecordSlice> {
+    if it.index >= it.end {
+        return .None
+    }
+    let idx: u32 = it.index
+    it.index += 1u32
+
+    let count: u32 = it.total_records
+    let pos: u64 = PDB_HEADER_SIZE + idx.to_u64() * PDB_RECORD_INFO_SIZE
+    let start: u32 = std.bytes.load_u32_be(it.data, pos)
+    let attributes: u8 = it.data[pos + 4u64]
+    let unique_id: u32 = std.bytes.load_u24_be(it.data, pos + 5u64)
+    let end_off: u64 = if idx + 1u32 < count {
+        std.bytes.load_u32_be(it.data, pos + PDB_RECORD_INFO_SIZE).to_u64()
+    } else {
+        it.data.len()
+    }
+    let start_u64: u64 = start.to_u64()
+    let slice: [u8] = if start_u64 <= end_off && end_off <= it.data.len() {
+        it.data[start_u64..end_off]
+    } else {
+        []
+    }
+    .Some(RecordSlice {
+        index: idx.to_u16(),
+        info: RecordInfo { offset: start, attributes, unique_id },
+        data: slice,
+    })
+}

@@ -1,0 +1,1121 @@
+/// Comprehensive unit & interoperability tests for `mobi_ebook` (PalmDB, PalmDOC,
+/// MOBI header, EXTH metadata, PalmDOC LZ77, trailing data flags, HUFF/CDIC, CP1252/UTF-8,
+/// embedded images, `MobiWriter`, and upstream `mobi 0.8.0` golden/regression vectors).
+namespace mobi_ebook
+
+priv fn bytes_eq(a: [u8], b: [u8]) -> bool {
+    std.bytes.eq(a, b)
+}
+
+priv fn make_sample_html(chapters: u64) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(chapters * 1024u64)
+    b.push_str("<html><head><title>Blood E-Book Sample</title></head><body>")
+    let c: u64 = 0u64
+    while c < chapters {
+        b.push_str("<h1>Chapter ")
+        b.push_u64(c + 1u64)
+        b.push_str(": The PalmDB Container</h1><p>In the archive of digital publishing, the ")
+        b.push_str("Mobipocket container pairs a compact 78-byte PalmDB header with big-endian ")
+        b.push_str("record tables and PalmDOC LZ77 sliding-window compression. ")
+        b.push_str("Café, naïve, résumé, São Paulo — UTF-8 multi-byte boundaries tested!</p>")
+        c += 1u64
+    }
+    b.push_str("</body></html>")
+    b.to_str() ?? ""
+}
+
+// ---------------------------------------------------------------------------
+// 1. PalmDB (PDB) Header & Record Table Tests
+// ---------------------------------------------------------------------------
+
+test "pdb_parse_upstream_golden_header_and_records" {
+    // Upstream `mobi-rs/src/book.rs` 78-byte PalmDB header ("Lord_of_the_Rings_-_Fellowship_")
+    // adjusted to 2 minimal records for compact self-contained verification.
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    buf.push_str("Lord_of_the_Rings_-_Fellowship_")
+    buf.push_byte(0u8)                       // 32B name
+    buf.push_u16_be(0u16)                    // attributes
+    buf.push_u16_be(0u16)                    // version
+    buf.push_u32_be(1_299_709_979u32)        // created (0x4D78001B)
+    buf.push_u32_be(1_299_709_979u32)        // modified
+    buf.push_u32_be(0u32)                    // backup
+    buf.push_u32_be(0u32)                    // modnum
+    buf.push_u32_be(0u32)                    // app_info_id
+    buf.push_u32_be(0u32)                    // sort_info_id
+    buf.push_u32_be(PDB_TYPE_BOOK)           // "BOOK"
+    buf.push_u32_be(PDB_CREATOR_MOBI)        // "MOBI"
+    buf.push_u32_be(292u32)                  // unique_id_seed
+    buf.push_u32_be(0u32)                    // next_record_list_id
+    buf.push_u16_be(3u16)                    // num_records = 3
+
+    // Record table starts at 78, length = 3 * 8 = 24 -> table_end = 102, +2B gap = 104
+    buf.push_u32_be(104u32)
+    buf.push_byte(0x40u8)
+    buf.push_u24_be(0x000010u32)
+    buf.push_u32_be(109u32)
+    buf.push_byte(0x00u8)
+    buf.push_u24_be(0x000011u32)
+    buf.push_u32_be(114u32)
+    buf.push_byte(0x02u8)
+    buf.push_u24_be(0x123456u32)
+    buf.push_u16_be(0u16)                    // 2B gap
+    buf.push_str("REC0!")                    // [104..109]
+    buf.push_str("REC1!")                    // [109..114]
+    buf.push_str("REC2_TAIL")                // [114..123]
+
+    let pdb: PdbView = PdbView.parse_ebook(buf.view_of())?
+    assert bytes_eq(pdb.name(), b"Lord_of_the_Rings_-_Fellowship_")
+    assert pdb.name_raw().len() == 32u64
+    assert pdb.header.creation_date == 1_299_709_979u32
+    assert pdb.header.modification_date == 1_299_709_979u32
+    assert pdb.header.type_id == PDB_TYPE_BOOK
+    assert pdb.header.creator_id == PDB_CREATOR_MOBI
+    assert pdb.header.unique_id_seed == 292u32
+    assert pdb.record_count() == 3u16
+
+    let r0: RecordInfo = pdb.record_info(0u32)?
+    assert r0.offset == 104u32 && r0.attributes == 0x40u8 && r0.unique_id == 0x10u32
+    let r2: RecordInfo = pdb.record_info(2u32)?
+    assert r2.offset == 114u32 && r2.attributes == 0x02u8 && r2.unique_id == 0x123456u32
+
+    assert bytes_eq(pdb.record_bytes(0u32)?, b"REC0!")
+    assert bytes_eq(pdb.record_bytes(1u32)?, b"REC1!")
+    assert bytes_eq(pdb.record_bytes(2u32)?, b"REC2_TAIL")
+
+    let it: RecordIter = pdb.records()
+    assert it.remaining() == 3u32
+    let .Some(s0) = it.next() else { assert false; return }
+    assert s0.index == 0u16 && bytes_eq(s0.data, b"REC0!")
+    let .Some(s1) = it.next() else { assert false; return }
+    assert s1.index == 1u16 && bytes_eq(s1.data, b"REC1!")
+    let .Some(s2) = it.next() else { assert false; return }
+    assert s2.index == 2u16 && bytes_eq(s2.data, b"REC2_TAIL")
+    assert it.next().is_none()
+
+    let sub: RecordIter = pdb.records_range(1u32, 3u32)
+    assert sub.remaining() == 2u32
+    let .Some(sub0) = sub.next() else { assert false; return }
+    assert sub0.index == 1u16
+}
+
+test "pdb_rejects_topaz_kfx_bad_type_bad_creator_and_non_ascending_offsets" {
+    let topaz: [u8] = b"TPZ0_amazon_topaz_ebook_payload"
+    let r_tpz: Result<PdbView, MobiError> = try PdbView.parse(topaz)
+    assert r_tpz.err() == .Some(.TopazFormat)
+
+    let kfx: [u8] = [0xEAu8, 0x44u8, 0x52u8, 0x4Du8, 0x49u8, 0x4Fu8, 0x4Eu8, 0xEEu8, 0u8, 0u8]
+    let r_kfx: Result<PdbView, MobiError> = try PdbView.parse(kfx)
+    assert r_kfx.err() == .Some(.KfxFormat)
+
+    // Invalid type ("NOPE")
+    let bad_ty: std.bytes.Bytes = std.bytes.Bytes.zeroed(90u64)
+    bad_ty.put_u32_be(60u64, 0x4E4F_5045u32)
+    bad_ty.put_u32_be(64u64, PDB_CREATOR_MOBI)
+    bad_ty.put_u16_be(76u64, 1u16)
+    bad_ty.put_u32_be(78u64, 86u32)
+    let r_ty: Result<PdbView, MobiError> = try PdbView.parse_ebook(bad_ty.view_of())
+    assert r_ty.err() == .Some(.InvalidPdbType { type_id: 0x4E4F_5045u32 })
+
+    // Invalid creator ("NOPE")
+    bad_ty.put_u32_be(60u64, PDB_TYPE_BOOK)
+    bad_ty.put_u32_be(64u64, 0x4E4F_5045u32)
+    let r_cr: Result<PdbView, MobiError> = try PdbView.parse_ebook(bad_ty.view_of())
+    assert r_cr.err() == .Some(.InvalidPdbCreator { creator_id: 0x4E4F_5045u32 })
+
+    // Non-ascending offsets (record 0 at 100, record 1 at 96)
+    let bad_off: std.bytes.Bytes = std.bytes.Bytes.zeroed(120u64)
+    bad_off.put_u32_be(60u64, PDB_TYPE_BOOK)
+    bad_off.put_u32_be(64u64, PDB_CREATOR_MOBI)
+    bad_off.put_u16_be(76u64, 2u16)
+    bad_off.put_u32_be(78u64, 100u32)
+    bad_off.put_u32_be(86u64, 96u32)
+    let r_na: Result<PdbView, MobiError> = try PdbView.parse_ebook(bad_off.view_of())
+    assert r_na.err() == .Some(.NonAscendingRecordOffset { index: 1u16, prev: 100u32, current: 96u32 })
+
+    // Zero records
+    let zero_rec: std.bytes.Bytes = std.bytes.Bytes.zeroed(80u64)
+    zero_rec.put_u32_be(60u64, PDB_TYPE_BOOK)
+    zero_rec.put_u32_be(64u64, PDB_CREATOR_MOBI)
+    zero_rec.put_u16_be(76u64, 0u16)
+    let r_zr: Result<PdbView, MobiError> = try PdbView.parse_ebook(zero_rec.view_of())
+    assert r_zr.err() == .Some(.NoRecords)
+}
+
+// ---------------------------------------------------------------------------
+// 2. PalmDOC Header, MOBI Header, Languages & EXTH Golden Tests
+// ---------------------------------------------------------------------------
+
+test "palmdoc_and_mobi_header_upstream_golden_fields" {
+    // Exact golden `PALMDOCHEADER` (16B) + `MOBIHEADER` (232B) from upstream `mobi-rs/src/book.rs`.
+    let rec0: std.bytes.Bytes = std.bytes.Bytes.new()
+    let pd: [u8; 16] = [0u8, 2u8, 0u8, 0u8, 0u8, 17u8, 145u8, 229u8, 1u8, 26u8, 16u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    rec0.push_bytes(pd)
+
+    let mh: [u8; 232] = [
+        77u8, 79u8, 66u8, 73u8, 0u8, 0u8, 0u8, 232u8, 0u8, 0u8, 0u8, 2u8, 0u8, 0u8, 253u8, 233u8,
+        204u8, 83u8, 211u8, 193u8, 0u8, 0u8, 0u8, 6u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+        255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+        255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+        255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 0u8, 0u8, 1u8, 28u8, 0u8, 0u8,
+        5u8, 80u8, 0u8, 0u8, 0u8, 42u8, 0u8, 0u8, 8u8, 9u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+        0u8, 0u8, 0u8, 0u8, 6u8, 0u8, 0u8, 1u8, 31u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+        0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 80u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+        0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+        0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+        255u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+        0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 1u8, 32u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 1u8, 34u8, 0u8,
+        0u8, 0u8, 1u8, 0u8, 0u8, 1u8, 33u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+        0u8, 255u8, 255u8, 255u8, 255u8, 0u8, 0u8, 0u8, 0u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+        255u8, 255u8, 255u8, 0u8, 0u8, 0u8, 7u8, 0u8, 0u8, 1u8, 28u8,
+    ]
+    rec0.push_bytes(mh)
+
+    let palmdoc: PalmDocHeader = PalmDocHeader.parse(rec0.view_of())?
+    assert palmdoc.compression == .PalmDoc
+    assert palmdoc.text_length == 1_151_461u32
+    assert palmdoc.record_count == 282u16
+    assert palmdoc.record_size == 4096u16
+    assert palmdoc.encryption == .None
+
+    let mobi: MobiHeader = MobiHeader.parse(rec0.view_of())?
+    assert mobi.header_len == 232u32
+    assert mobi.mobi_type == .MobipocketBook
+    assert mobi.text_encoding == .Utf8
+    assert mobi.id == 3_428_045_761u32
+    assert mobi.gen_version == 6u32
+    assert mobi.first_non_book_index == 284u32
+    assert mobi.full_name_offset == 1360u32
+    assert mobi.full_name_len == 42u32
+    assert mobi.sub_language == 8u8
+    assert mobi.language == .English
+    assert sub_language_region(mobi.language, mobi.sub_language) == "GB"
+    assert mobi.min_version == 6u32
+    assert mobi.first_image_index == 287u32
+    assert mobi.exth_flags == 80u32
+    assert mobi.has_exth()
+    assert !mobi.has_drm()
+    assert mobi.first_content_record == 1u16
+    assert mobi.last_content_record == 288u16
+    assert mobi.fcis_record == 290u32
+    assert mobi.flis_record == 289u32
+    assert mobi.extra_record_data_flags == 7u32
+    assert mobi.indx_record_offset == 284u32
+}
+
+test "mobi_languages_locales_and_enums_roundtrip" {
+    let code: u64 = 0u64
+    let known_count: u64 = 0u64
+    while code < 256u64 {
+        let lang: Language = Language.from_raw(code.to_u8())
+        assert lang.to_raw() == code.to_u8()
+        match lang {
+            .Unknown { .. } => {}
+            _ => {
+                known_count += 1u64
+            }
+        }
+        code += 1u64
+    }
+    assert known_count == 76u64
+    assert Language.English.iso_code() == "en"
+    assert Language.Portuguese.iso_code() == "pt"
+    assert Language.Japanese.iso_code() == "ja"
+    assert Language.Spanish.iso_code() == "es"
+    assert sub_language_region(.Portuguese, 4u8) == "BR"
+    assert sub_language_region(.Portuguese, 8u8) == "PT"
+    assert sub_language_region(.English, 4u8) == "US"
+    assert sub_language_region(.Chinese, 8u8) == "CN"
+
+    assert MobiType.from_raw(2u32) == .MobipocketBook
+    assert MobiType.from_raw(248u32) == .Kf8
+    assert MobiType.from_raw(257u32) == .News
+    assert MobiType.Kf8.to_raw() == 248u32
+    assert TextEncoding.from_raw(1252u32) == .Cp1252
+    assert TextEncoding.from_raw(65001u32) == .Utf8
+    assert Compression.from_raw(1u16)? == .NoCompression
+    assert Compression.from_raw(2u16)? == .PalmDoc
+    assert Compression.from_raw(17480u16)? == .HuffCdic
+    assert Encryption.from_raw(0u16)? == .None
+    assert Encryption.from_raw(1u16)? == .OldMobipocket
+    assert Encryption.from_raw(2u16)? == .Mobipocket
+}
+
+test "exth_parse_iteration_lookup_and_error_bounds" {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_u32_be(EXTH_MAGIC)
+    b.push_u32_be(0u32) // header_len patched
+    b.push_u32_be(5u32) // 5 records
+
+    // 1. Author (100)
+    b.push_u32_be(100u32)
+    b.push_u32_be(8u32 + 16u32)
+    b.push_str("J. R. R. Tolkien")
+    // 2. Publisher (101)
+    b.push_u32_be(101u32)
+    b.push_u32_be(8u32 + 13u32)
+    b.push_str("HarperCollins")
+    // 3. ISBN (104)
+    b.push_u32_be(104u32)
+    b.push_u32_be(8u32 + 13u32)
+    b.push_str("9780261102316")
+    // 4. CoverOffset (201) = 0
+    b.push_u32_be(201u32)
+    b.push_u32_be(12u32)
+    b.push_u32_be(0u32)
+    // 5. ThumbOffset (202) = 1
+    b.push_u32_be(202u32)
+    b.push_u32_be(12u32)
+    b.push_u32_be(1u32)
+
+    b.put_u32_be(4u64, b.len().to_u32())
+
+    let ev: ExthView = ExthView.parse(b.view_of(), 0u64, 64u32)?
+    assert ev.record_count == 5u32
+    assert bytes_eq(ev.find_first(.Author) ?? [], b"J. R. R. Tolkien")
+    assert bytes_eq(ev.find_first(.Publisher) ?? [], b"HarperCollins")
+    assert bytes_eq(ev.find_first(.Isbn) ?? [], b"9780261102316")
+    assert ev.find_u32_be(.CoverOffset) == .Some(0u32)
+    assert ev.find_u32_be(.ThumbOffset) == .Some(1u32)
+    assert ev.find_first(.Asin).is_none()
+
+    let it: ExthRecordIter = ev.records()
+    assert it.remaining() == 5u32
+    let seen: u32 = 0u32
+    loop {
+        let .Some(rec) = it.next() else { break }
+        if seen == 0u32 {
+            assert rec.record_type == .Author && rec.raw_type == 100u32
+        } else if seen == 4u32 {
+            assert rec.record_type == .ThumbOffset && rec.as_u32_be() == .Some(1u32)
+        }
+        seen += 1u32
+    }
+    assert seen == 5u32
+
+    // TooManyExthRecords guard
+    let r_lim: Result<ExthView, MobiError> = try ExthView.parse(b.view_of(), 0u64, 3u32)
+    assert r_lim.err() == .Some(.TooManyExthRecords { count: 5u32, limit: 3u32 })
+
+    // Bad magic
+    let bad: std.bytes.Bytes = std.bytes.Bytes.new()
+    bad.push_str("NOPE")
+    bad.push_u32_be(12u32)
+    bad.push_u32_be(0u32)
+    let r_mag: Result<ExthView, MobiError> = try ExthView.parse(bad.view_of(), 0u64, 10u32)
+    assert r_mag.err() == .Some(.InvalidExthMagic { magic: 0x4E4F_5045u32 })
+}
+
+// ---------------------------------------------------------------------------
+// 3. PalmDOC LZ77 Codec (All 4 Ranges, Overlap RLE, Limits, Encoder Round-Trip)
+// ---------------------------------------------------------------------------
+
+test "palmdoc_lz77_all_four_token_ranges_and_overlap_rle" {
+    // Construct a stream explicitly exercising every PalmDOC token class:
+    // - 0x00: literal NUL
+    // - 0x09..=0x7F: literal ASCII "AB"
+    // - 0x01..=0x08: literal run of 3 bytes [0x01, 0x80, 0xFF]
+    // - 0xC0..=0xFF: space + 'X' (0x58 ^ 0x80 = 0xD8)
+    // - 0x80..=0xBF: overlap RLE back-reference (dist = 1, len = 6 -> repeat 'X' 6 times!)
+    //   0x8000 | (1 << 3) | (6 - 3) = 0x800B -> [0x80, 0x0B]
+    let encoded: [u8] = [
+        0x00u8,
+        0x41u8, 0x42u8,
+        0x03u8, 0x01u8, 0x80u8, 0xFFu8,
+        0xD8u8,
+        0x80u8, 0x0Bu8,
+    ]
+    let expected: [u8] = [
+        0x00u8,
+        0x41u8, 0x42u8,
+        0x01u8, 0x80u8, 0xFFu8,
+        0x20u8, 0x58u8,
+        0x58u8, 0x58u8, 0x58u8, 0x58u8, 0x58u8, 0x58u8,
+    ]
+    let decoded: Vec<u8> = palmdoc_decompress(encoded, 1024u64)?
+    assert bytes_eq(decoded.view_of(), expected)
+
+    // Distance = 2 overlapping RLE: "ab" + (dist=2, len=7 -> "abababa") => "ababababa"
+    // 0x8000 | (2 << 3) | (7 - 3) = 0x8014 -> [0x80, 0x14]
+    let rle2: [u8] = [0x61u8, 0x62u8, 0x80u8, 0x14u8]
+    let dec2: Vec<u8> = palmdoc_decompress(rle2, 64u64)?
+    assert bytes_eq(dec2.view_of(), b"ababababa")
+}
+
+test "palmdoc_prefix_isolation_and_output_limit_rollback" {
+    // Prefix already present in `dst` MUST NOT be readable by a back-reference in `src`.
+    let dst: Vec<u8> = Vec.with_capacity_u8(64u64)
+    dst.push_bytes(b"SECRET_PREFIX_")
+    // Single back-reference dist=1, len=3 at start of stream (avail == 0!)
+    let bad_ref: [u8] = [0x80u8, 0x08u8]
+    let r_iso: Result<u64, MobiError> = try palmdoc_decompress_into(bad_ref, mut dst, 64u64)
+    assert r_iso == .Err(.InvalidPalmDocMatch { distance: 1u64, available: 0u64 })
+    assert bytes_eq(dst.view_of(), b"SECRET_PREFIX_")
+
+    // Output limit rollback: 'A' + repeat 'A' 10 times = 11 bytes, limit = 8 bytes
+    // 0x8000 | (1 << 3) | (10 - 3) = 0x800F
+    let bomb: [u8] = [0x41u8, 0x80u8, 0x0Fu8]
+    let r_lim: Result<u64, MobiError> = try palmdoc_decompress_into(bomb, mut dst, 8u64)
+    assert r_lim.is_err()
+    assert bytes_eq(dst.view_of(), b"SECRET_PREFIX_")
+}
+
+test "palmdoc_encoder_roundtrip_standard_and_compat" {
+    let text: str = make_sample_html(6u64)
+    let raw: Vec<u8> = std.bytes.of_str(text)
+
+    let comp_std: Vec<u8> = palmdoc_compress(raw.view_of())
+    assert comp_std.len() < raw.len()
+    let dec_std: Vec<u8> = palmdoc_decompress(comp_std.view_of(), 65_536u64)?
+    assert bytes_eq(dec_std.view_of(), raw.view_of())
+
+    let comp_compat: Vec<u8> = palmdoc_compress_compat(raw.view_of())
+    assert comp_compat.len() < raw.len()
+    let dec_compat: Vec<u8> = palmdoc_decompress(comp_compat.view_of(), 65_536u64)?
+    assert bytes_eq(dec_compat.view_of(), raw.view_of())
+
+    // High-byte / control-byte binary payload exercising 0x01..0x08 runs and 0x00 literals
+    let bin: Vec<u8> = Vec.with_capacity_u8(512u64)
+    let i: u64 = 0u64
+    while i < 512u64 {
+        bin.push((i & 0xFFu64).to_u8())
+        i += 1u64
+    }
+    let cbin: Vec<u8> = palmdoc_compress(bin.view_of())
+    let dbin: Vec<u8> = palmdoc_decompress(cbin.view_of(), 4096u64)?
+    assert bytes_eq(dbin.view_of(), bin.view_of())
+}
+
+// ---------------------------------------------------------------------------
+// 4. Trailing Record Data Stripping (`extra_record_data_flags`)
+// ---------------------------------------------------------------------------
+
+test "strip_trailing_data_multibyte_and_varint_entries" {
+    // 1. No flags -> untouched
+    let plain: [u8] = b"Hello MOBI!"
+    assert bytes_eq(strip_trailing_data(plain, 0u32)?, plain)
+
+    // 2. Bit 0 only (multibyte overlap: 2 UTF-8 continuation bytes + count byte 0x02 -> strip 3B)
+    let mb: [u8] = [0x48u8, 0x69u8, 0xC3u8, 0xA9u8, 0x02u8]
+    assert bytes_eq(strip_trailing_data(mb, 1u32)?, b"Hi")
+
+    // 3. Bit 0 + Bit 1 + Bit 2 (extra_flags = 0x07):
+    //    Payload = "BODY"
+    //    + multibyte overlap (0x00 -> strip 1B)
+    //    + entry A (3 payload bytes + backward varint 0x84 = total 4B)
+    //    + entry B (1 payload byte + backward varint 0x82 = total 2B)
+    let rec: [u8] = [
+        0x42u8, 0x4Fu8, 0x44u8, 0x59u8, // "BODY"
+        0x00u8,                         // multibyte (size 1)
+        0xAAu8, 0xBBu8, 0xCCu8, 0x84u8, // entry A (size 4)
+        0xDDu8, 0x82u8,                 // entry B (size 2)
+    ]
+    assert bytes_eq(strip_trailing_data(rec, 0x07u32)?, b"BODY")
+
+    // 4. Multi-byte backward varint (size = 130 = (1 << 7) | 2 -> [0x81, 0x02])
+    let big: std.bytes.Bytes = std.bytes.Bytes.new()
+    big.push_str("OK")
+    let k: u64 = 0u64
+    while k < 128u64 {
+        big.push_byte(0x55u8)
+        k += 1u64
+    }
+    big.push_byte(0x81u8)
+    big.push_byte(0x02u8)
+    assert bytes_eq(strip_trailing_data(big.view_of(), 0x02u32)?, b"OK")
+
+    // 5. Invalid trailing data (size > record len)
+    let bad: [u8] = [0x41u8, 0x85u8] // claims 5 bytes in a 2-byte slice
+    let r_bad: Result<[u8], MobiError> = try strip_trailing_data(bad, 0x02u32)
+    assert r_bad == .Err(.InvalidTrailingData)
+}
+
+// ---------------------------------------------------------------------------
+// 5. HUFF/CDIC Dictionary Decoder Tests
+// ---------------------------------------------------------------------------
+
+/// Build a valid `"HUFF"` record mapping:
+/// - 2-bit codes (prefix `00..11` in dict1 -> indices `3, 2, 1, 0`? Specifically:
+///   for `code_len = 2`, `term = true`, `raw_max = 3` -> `max_code = 0xFFFF_FFFF`:
+///   - code `11...` (top2=3) -> `(0xFFFF_FFFF - 0xC000_0000) >> 30 = 0`
+///   - code `10...` (top2=2) -> `(0xFFFF_FFFF - 0x8000_0000) >> 30 = 1`
+///   - code `01...` (top2=1) -> `(0xFFFF_FFFF - 0x4000_0000) >> 30 = 2`
+///   - code `00...` (top2=0) -> if non-terminal `code_len = 9`, fall back to dict2!
+/// Let's build a clean table where:
+/// - top byte `0xC0..0xFF` (`11xxxxxx`): 2-bit terminal -> index 0
+/// - top byte `0x80..0xBF` (`10xxxxxx`): 2-bit terminal -> index 1
+/// - top byte `0x40..0x7F` (`01xxxxxx`): 2-bit terminal -> index 2
+/// - top byte `0x00..0x3F` (`00xxxxxx`): non-terminal (`term = false`, `code_len = 9`),
+///   handled by dict2 length 9 (`min = 0, max = 511 -> shifted max_code = 0xFFFF_FFFF`,
+///   actually `raw_min = 0, raw_max = 127` so `00_0000000`..`00_1111111` gives `max_code = 0x3FFF_FFFF`,
+///   and `index = (0x3FFF_FFFF - code) >> 23` -> e.g. `00_1111111` -> index 0? Better:
+///   set `raw_max = 127 + 3 = 130`, wait: `index = (max_code - code) >> (32 - 9) = raw_max - (code >> 23)`.
+///   So if `code >> 23 == 0x7F` (`00_1111111`, top 9 bits = 127), `raw_max = 130` gives `index = 130 - 127 = 3`!).
+priv fn build_test_huff_record() -> Vec<u8> {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(24u64 + 1024u64 + 256u64)
+    b.push_u32_be(HUFF_MAGIC)
+    b.push_u32_be(0x18u32)
+    b.push_u32_be(24u32)          // cache_offset (dict1)
+    b.push_u32_be(24u32 + 1024u32) // base_offset (dict2)
+    b.push_u32_be(0u32)
+    b.push_u32_be(0u32)
+
+    // dict1: 256 entries
+    let i: u32 = 0u32
+    while i < 256u32 {
+        let entry: u32 = if i >= 64u32 {
+            // 2-bit terminal code: raw_max = 3 -> max_code = ((3 + 1) << 30) - 1 = 0xFFFF_FFFF
+            (3u32 << 8u32) | 0x80u32 | 2u32
+        } else {
+            // Non-terminal: jump to dict2 starting at code_len = 9
+            (0u32 << 8u32) | 9u32
+        }
+        b.push_u32_be(entry)
+        i += 1u32
+    }
+
+    // dict2: 32 pairs (code_len = 1..=32)
+    let cl: u32 = 1u32
+    while cl <= 32u32 {
+        if cl == 9u32 {
+            // min_code = 0, raw_max = 130 -> code 00_1111111 (127) => idx 3, code 00_1111110 (126) => idx 4
+            b.push_u32_be(0u32)
+            b.push_u32_be(130u32)
+        } else if cl == 32u32 {
+            b.push_u32_be(0u32)
+            b.push_u32_be(0xFFFF_FFFFu32)
+        } else {
+            b.push_u32_be(0xFFFF_FFFFu32)
+            b.push_u32_be(0xFFFF_FFFFu32)
+        }
+        cl += 1u32
+    }
+    b.into_vec()
+}
+
+priv fn build_test_cdic_record(phrases: Vec<Vec<u8>>, resolved_flags: [u8]) -> Vec<u8> {
+    let n: u64 = phrases.len()
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_u32_be(CDIC_MAGIC)
+    b.push_u32_be(0x10u32)
+    b.push_u32_be(n.to_u32())
+    b.push_u32_be(4u32) // 2^4 = 16 max per record
+
+    // Offset table: n * 2 bytes (relative to byte 16)
+    let cur_rel: u64 = n * 2u64
+    let i: u64 = 0u64
+    while i < n {
+        b.push_u16_be(cur_rel.to_u16())
+        cur_rel += 2u64 + phrases[i].len()
+        i += 1u64
+    }
+
+    let j: u64 = 0u64
+    while j < n {
+        let fl: u16 = if resolved_flags[j] != 0u8 { 0x8000u16 } else { 0u16 }
+        b.push_u16_be(fl | phrases[j].len().to_u16())
+        b.push_bytes(phrases[j].view_of())
+        j += 1u64
+    }
+    b.into_vec()
+}
+
+test "huff_cdic_direct_long_code_and_recursive_phrase_expansion" {
+    let huff: Vec<u8> = build_test_huff_record()
+    // Phrases:
+    // idx 0 (2-bit `11`): resolved "Blood"
+    // idx 1 (2-bit `10`): resolved " "
+    // idx 2 (2-bit `01`): COMPRESSED recursively as [0xE4] = bits `11 10 01 ...`?
+    //   Better: [0xE8] = bits `11 10 10 00`? Keep clean 2-bit symbols:
+    //   idx 2 (2-bit `01`): resolved "MOBI"
+    //   idx 3 (9-bit `001111111`): COMPRESSED recursively as 1 byte `0xE4`? Wait:
+    //     `0xE4` = `11 10 01 00` (4th symbol would be `00` -> 9-bit!).
+    //     `0xE6` = `11 10 01 10` = idx 0 ("Blood"), idx 1 (" "), idx 2 ("MOBI"), idx 1 (" ")!
+    //   idx 4 (9-bit `001111110`): resolved "!"
+    let phrases: Vec<Vec<u8>> = Vec.new<Vec<u8>>()
+    phrases.push(std.bytes.of_str("Blood"))
+    phrases.push(std.bytes.of_str(" "))
+    phrases.push(std.bytes.of_str("MOBI"))
+    let p3: Vec<u8> = Vec.new<u8>()
+    p3.push(0xE6u8) // bits 11 10 01 10 -> "Blood MOBI "
+    phrases.push(move p3)
+    phrases.push(std.bytes.of_str("!"))
+
+    let cdic: Vec<u8> = build_test_cdic_record(phrases, [1u8, 1u8, 1u8, 0u8, 1u8])
+    let dec: HuffCdicDecoder = HuffCdicDecoder.from_huff(huff.view_of(), MobiLimits.default())?
+    dec.add_cdic(cdic.view_of())?
+    assert dec.dict_len() == 5u64
+
+    // Stream bits (24 bits = 3 bytes):
+    // 9 bits: 001111111 (idx 3 -> recursive "Blood MOBI ")
+    // 2 bits: 11        (idx 0 -> "Blood")
+    // 9 bits: 001111110 (idx 4 -> "!")
+    // 2 bits: 10        (idx 1 -> " ")
+    // 2 bits: 01        (idx 2 -> "MOBI")
+    // Total = 9 + 2 + 9 + 2 + 2 = 24 bits:
+    //   00111111_11100111_11101001 = 0x3F, 0xE7, 0xE9
+    let stream: [u8] = [0x3Fu8, 0xE7u8, 0xE9u8]
+    let out: Vec<u8> = Vec.new<u8>()
+    let n1: u64 = dec.decompress_record_into(stream, mut out, 4096u64)?
+    assert n1 == 22u64
+    assert bytes_eq(out.view_of(), b"Blood MOBI Blood! MOBI")
+
+    // Second call uses memoized resolved phrase idx 3!
+    let out2: Vec<u8> = Vec.new<u8>()
+    let n2: u64 = dec.decompress_record_into(stream, mut out2, 4096u64)?
+    assert n2 == 22u64
+    assert bytes_eq(out2.view_of(), b"Blood MOBI Blood! MOBI")
+}
+
+test "huff_cdic_cycle_and_zip_bomb_protection" {
+    let huff: Vec<u8> = build_test_huff_record()
+    // Self-referential cycle: idx 0 (code `11`) expands to [0xFF] (`11 11 11 11`), calling idx 0!
+    let phrases: Vec<Vec<u8>> = Vec.new<Vec<u8>>()
+    let cyc: Vec<u8> = Vec.new<u8>()
+    cyc.push(0xFFu8)
+    phrases.push(move cyc)
+    let cdic: Vec<u8> = build_test_cdic_record(phrases, [0u8])
+
+    let dec: HuffCdicDecoder = HuffCdicDecoder.from_huff(huff.view_of(), MobiLimits.default())?
+    dec.add_cdic(cdic.view_of())?
+
+    let out: Vec<u8> = Vec.new<u8>()
+    let r_cyc: Result<u64, MobiError> = try dec.decompress_record_into([0xFFu8], mut out, 1024u64)
+    assert r_cyc == .Err(.HuffInvalidDictionaryIndex { index: 0u32, dict_len: 1u32 })
+
+    // OutputTooLarge anti-zip-bomb test: phrase 0 = 8 bytes "AAAAAAAA", stream [0xFF, 0xFF] = 64 bytes
+    let phrases2: Vec<Vec<u8>> = Vec.new<Vec<u8>>()
+    phrases2.push(std.bytes.of_str("AAAAAAAA"))
+    let cdic2: Vec<u8> = build_test_cdic_record(phrases2, [1u8])
+    let dec2: HuffCdicDecoder = HuffCdicDecoder.from_huff(huff.view_of(), MobiLimits.default())?
+    dec2.add_cdic(cdic2.view_of())?
+    let out2: Vec<u8> = Vec.new<u8>()
+    let r_bomb: Result<u64, MobiError> = try dec2.decompress_record_into([0xFFu8, 0xFFu8], mut out2, 20u64)
+    assert r_bomb.is_err()
+    assert out2.is_empty()
+}
+
+// ---------------------------------------------------------------------------
+// 6. CP1252 / UTF-8 Decoding & Embedded Images
+// ---------------------------------------------------------------------------
+
+test "cp1252_and_utf8_strict_and_lossy_decoding" {
+    // CP1252: 0x80 (€), 0x93 (“), 0x94 (”), 0x97 (—), 0xE3 (ã), 0xE7 (ç), 0xE9 (é)
+    let cp: [u8] = [0x80u8, 0x20u8, 0x93u8, 0x53u8, 0xE3u8, 0x6Fu8, 0x94u8, 0x97u8, 0x63u8, 0x61u8, 0x66u8, 0xE9u8]
+    let s: str = decode_text_bytes(cp, .Cp1252)?
+    assert s == "€ “São”—café"
+
+    // Undefined CP1252 byte 0x81 fails in strict mode, emits U+FFFD in lossy mode.
+    let bad_cp: [u8] = [0x41u8, 0x81u8, 0x42u8]
+    let r_strict: Result<str, MobiError> = try decode_text_bytes(bad_cp, .Cp1252)
+    assert r_strict == .Err(.InvalidCp1252 { byte: 0x81u8 })
+    let lossy: str = decode_text_bytes_lossy(bad_cp, .Cp1252)
+    assert lossy == "A\u{FFFD}B"
+
+    // Invalid UTF-8 fails strict, substitutes U+FFFD lossy.
+    let bad_u8: [u8] = [0x48u8, 0xFFu8, 0x69u8]
+    let r_u8: Result<str, MobiError> = try decode_text_bytes(bad_u8, .Utf8)
+    assert r_u8 == .Err(.InvalidUtf8)
+    assert decode_text_bytes_lossy(bad_u8, .Utf8) == "H\u{FFFD}i"
+}
+
+// ---------------------------------------------------------------------------
+// 7. MobiWriter Round-Trip (PalmDoc LZ77, NoCompression, CP1252, Images, .prc)
+// ---------------------------------------------------------------------------
+
+test "mobi_writer_roundtrip_palmdoc_utf8_exth_and_images" {
+    let html: str = make_sample_html(24u64) // > 6 KiB spanning multiple 4096B records + UTF-8 chars
+    let w: MobiWriter = MobiWriter.new("The Pure Blood E-Book")
+    w.set_pdb_name("Pure_Blood_EBook")
+    w.set_compression(.PalmDoc)
+    w.set_encoding(.Utf8)
+    w.set_language(.Portuguese, 4u8) // pt-BR
+    w.set_author("Leonardo Alonso")
+    w.set_publisher("Blood-Libs Press")
+    w.set_description("A clean-room MOBI codec test volume.")
+    w.set_isbn("978-0-00-000216-0")
+    w.set_subject("Compilers")
+    w.set_publish_date("2026-12-31")
+    w.set_rights("MIT License")
+    w.set_language_tag("pt-BR")
+    w.set_updated_title("The Pure Blood E-Book (Revised)")
+    w.add_exth_u32(.CoverOffset, 0u32)
+    w.add_exth_u32(.ThumbOffset, 1u32)
+    w.append_text(html)
+
+    // Minimal JPEG & PNG magic payloads as embedded cover & thumb images
+    let fake_jpg: [u8] = [0xFFu8, 0xD8u8, 0xFFu8, 0xE0u8, 0x00u8, 0x10u8, 0x4Au8, 0x46u8]
+    let fake_png: [u8] = [0x89u8, 0x50u8, 0x4Eu8, 0x47u8, 0x0Du8, 0x0Au8, 0x1Au8, 0x0Au8]
+    w.add_image(fake_jpg)
+    w.add_image(fake_png)
+
+    let mobi_bytes: Vec<u8> = w.finish()?
+    let view: MobiView = MobiView.parse(mobi_bytes.view_of())?
+
+    assert view.has_mobi_header
+    assert bytes_eq(view.pdb_name(), b"Pure_Blood_EBook")
+    assert bytes_eq(view.full_name(), b"The Pure Blood E-Book")
+    assert bytes_eq(view.title_bytes(), b"The Pure Blood E-Book (Revised)")
+    assert bytes_eq(view.author_bytes() ?? [], b"Leonardo Alonso")
+    assert bytes_eq(view.publisher_bytes() ?? [], b"Blood-Libs Press")
+    assert bytes_eq(view.description_bytes() ?? [], b"A clean-room MOBI codec test volume.")
+    assert bytes_eq(view.isbn_bytes() ?? [], b"978-0-00-000216-0")
+    assert bytes_eq(view.publish_date_bytes() ?? [], b"2026-12-31")
+    assert bytes_eq(view.rights_bytes() ?? [], b"MIT License")
+    assert bytes_eq(view.exth_language_bytes() ?? [], b"pt-BR")
+    assert view.mobi.language == .Portuguese
+    assert view.mobi.sub_language == 4u8
+    assert view.palmdoc.compression == .PalmDoc
+    assert view.palmdoc.encryption == .None
+    assert view.text_record_count() >= 2u32
+
+    // Embedded images & cover/thumb resolution (ignoring FLIS/FCIS/EOF)
+    assert view.image_count() == 2u32
+    assert bytes_eq(view.image_record_bytes(0u32) ?? [], fake_jpg)
+    assert bytes_eq(view.image_record_bytes(1u32) ?? [], fake_png)
+    let .Some(cov_idx) = view.cover_record_index() else { assert false; return }
+    let .Some(thm_idx) = view.thumb_record_index() else { assert false; return }
+    assert bytes_eq(view.pdb.record_bytes(cov_idx)?, fake_jpg)
+    assert bytes_eq(view.pdb.record_bytes(thm_idx)?, fake_png)
+    let imgs: Vec<Vec<u8>> = view.extract_images()
+    assert imgs.len() == 2u64
+
+    // Full extracted text must match original HTML bit-for-bit!
+    let extracted: str = view.extract_text()?
+    assert extracted == html
+}
+
+test "mobi_writer_no_compression_cp1252_and_plain_palmdoc_prc" {
+    // 1. NoCompression + CP1252 MOBI
+    let w1: MobiWriter = MobiWriter.new("CP1252 Volume")
+    w1.set_compression(.NoCompression)
+    w1.set_encoding(.Cp1252)
+    w1.set_write_trailing_records(false)
+    let cp_bytes: [u8] = [0x3Cu8, 0x70u8, 0x3Eu8, 0x80u8, 0x20u8, 0x63u8, 0x61u8, 0x66u8, 0xE9u8, 0x3Cu8, 0x2Fu8, 0x70u8, 0x3Eu8]
+    w1.append_text_bytes(cp_bytes)
+    let b1: Vec<u8> = w1.finish()?
+    let v1: MobiView = MobiView.parse(b1.view_of())?
+    assert v1.palmdoc.compression == .NoCompression
+    assert v1.mobi.text_encoding == .Cp1252
+    assert v1.extract_text()? == "<p>€ café</p>"
+
+    // 2. Classic PalmDOC `.prc` without MOBI header ("TEXt"/"REAd")
+    let w2: MobiWriter = MobiWriter.new("Classic_PalmDOC")
+    w2.set_palmdoc_only(true)
+    w2.set_compression(.PalmDoc)
+    w2.append_text("Classic PalmPilot PalmDOC text record content without MOBI header!")
+    let b2: Vec<u8> = w2.finish()?
+    let v2: MobiView = MobiView.parse(b2.view_of())?
+    assert !v2.has_mobi_header
+    assert v2.pdb.header.type_id == PDB_TYPE_TEXT_LOWER
+    assert v2.pdb.header.creator_id == PDB_CREATOR_READ_LOWER
+    assert bytes_eq(v2.title_bytes(), b"Classic_PalmDOC")
+    assert v2.extract_text()? == "Classic PalmPilot PalmDOC text record content without MOBI header!"
+}
+
+test "mobi_view_rejects_encrypted_text_extraction" {
+    let w: MobiWriter = MobiWriter.new("DRM Protected")
+    w.set_compression(.NoCompression)
+    w.append_text("Secret content")
+    let raw: Vec<u8> = w.finish()?
+    // Patch Record 0 encryption field (rec0_offset + 12) to Mobipocket (2)
+    let v0: MobiView = MobiView.parse(raw.view_of())?
+    let rec0_off: u64 = v0.pdb.record_info(0u32)?.offset.to_u64()
+    raw[rec0_off + 12u64] = 0u8
+    raw[rec0_off + 13u64] = 2u8
+
+    let v_drm: MobiView = MobiView.parse(raw.view_of())?
+    assert v_drm.palmdoc.encryption == .Mobipocket
+    let r_ext: Result<str, MobiError> = try v_drm.extract_text()
+    assert r_ext == .Err(.EncryptedContent { encryption: 2u16 })
+}
+
+test "mobi_view_full_huff_cdic_book_extraction" {
+    // Build a minimal valid MOBI container using Compression.HuffCdic (17480)
+    // Records: [0] Header, [1] HUFF text record, [2] HUFF dict, [3] CDIC dict
+    let huff: Vec<u8> = build_test_huff_record()
+    let phrases: Vec<Vec<u8>> = Vec.new<Vec<u8>>()
+    phrases.push(std.bytes.of_str("Kindle"))
+    phrases.push(std.bytes.of_str(" "))
+    phrases.push(std.bytes.of_str("HUFF!"))
+    let cdic: Vec<u8> = build_test_cdic_record(phrases, [1u8, 1u8, 1u8])
+    // Text record: `11 10 01 10` (0xE6) -> "Kindle HUFF! "
+    let text_rec: [u8] = [0xE6u8]
+
+    // Record 0: 16B PalmDOC + 232B MOBI + "HuffBook\0\0\0\0"
+    let rec0: std.bytes.Bytes = std.bytes.Bytes.new()
+    rec0.push_u16_be(17480u16) // HuffCdic
+    rec0.push_u16_be(0u16)
+    rec0.push_u32_be(13u32)    // text_length
+    rec0.push_u16_be(1u16)     // record_count
+    rec0.push_u16_be(4096u16)
+    rec0.push_u16_be(0u16)
+    rec0.push_u16_be(0u16)
+
+    // 232B MOBI header
+    rec0.push_u32_be(MOBI_MAGIC)
+    rec0.push_u32_be(232u32)
+    rec0.push_u32_be(2u32)     // MobipocketBook
+    rec0.push_u32_be(65001u32) // UTF-8
+    rec0.push_u32_be(1u32)
+    rec0.push_u32_be(6u32)
+    let k: u64 = 0u64
+    while k < 10u64 {
+        rec0.push_u32_be(NO_OFFSET_U32)
+        k += 1u64
+    }
+    rec0.push_u32_be(2u32)     // first_non_book_index
+    rec0.push_u32_be(248u32)   // full_name_offset
+    rec0.push_u32_be(8u32)     // full_name_len
+    rec0.push_u32_be(0x0409u32) // en-US
+    rec0.push_u32_be(0u32)
+    rec0.push_u32_be(0u32)
+    rec0.push_u32_be(6u32)
+    rec0.push_u32_be(NO_OFFSET_U32) // first_image_index
+    rec0.push_u32_be(2u32)     // huffman_record_offset = record 2
+    rec0.push_u32_be(2u32)     // huffman_record_count = 2 (HUFF + CDIC)
+    rec0.push_u32_be(0u32)
+    rec0.push_u32_be(0u32)
+    rec0.push_u32_be(0u32)     // exth_flags = 0
+    let z: u64 = 0u64
+    while z < 32u64 {
+        rec0.push_byte(0u8)
+        z += 1u64
+    }
+    rec0.push_u32_be(NO_OFFSET_U32)
+    rec0.push_u32_be(NO_OFFSET_U32) // no DRM
+    rec0.push_u32_be(0u32)
+    rec0.push_u32_be(0u32)
+    rec0.push_u32_be(0u32)
+    rec0.push_u64_be(0u64)
+    rec0.push_u16_be(1u16)
+    rec0.push_u16_be(1u16)
+    rec0.push_u32_be(1u32)
+    rec0.push_u32_be(NO_OFFSET_U32)
+    rec0.push_u32_be(0u32)
+    rec0.push_u32_be(NO_OFFSET_U32)
+    rec0.push_u32_be(0u32)
+    rec0.push_u64_be(0u64)
+    rec0.push_u32_be(NO_OFFSET_U32)
+    rec0.push_u32_be(0u32)
+    rec0.push_u32_be(NO_OFFSET_U32)
+    rec0.push_u32_be(NO_OFFSET_U32)
+    rec0.push_u32_be(0u32)
+    rec0.push_u32_be(NO_OFFSET_U32)
+    rec0.push_str("HuffBook\0\0\0\0")
+
+    // Assemble PDB (4 records)
+    let file: std.bytes.Bytes = std.bytes.Bytes.new()
+    file.push_str("HuffBook")
+    let pad: u64 = 8u64
+    while pad < 32u64 {
+        file.push_byte(0u8)
+        pad += 1u64
+    }
+    file.push_u16_be(0u16)
+    file.push_u16_be(0u16)
+    file.push_u32_be(0u32)
+    file.push_u32_be(0u32)
+    file.push_u32_be(0u32)
+    file.push_u32_be(0u32)
+    file.push_u32_be(0u32)
+    file.push_u32_be(0u32)
+    file.push_u32_be(PDB_TYPE_BOOK)
+    file.push_u32_be(PDB_CREATOR_MOBI)
+    file.push_u32_be(4u32)
+    file.push_u32_be(0u32)
+    file.push_u16_be(4u16)
+
+    let off0: u64 = 78u64 + 4u64 * 8u64 + 2u64
+    let off1: u64 = off0 + rec0.len()
+    let off2: u64 = off1 + text_rec.len()
+    let off3: u64 = off2 + huff.len()
+
+    file.push_u32_be(off0.to_u32())
+    file.push_u32_be(0u32)
+    file.push_u32_be(off1.to_u32())
+    file.push_u32_be(1u32)
+    file.push_u32_be(off2.to_u32())
+    file.push_u32_be(2u32)
+    file.push_u32_be(off3.to_u32())
+    file.push_u32_be(3u32)
+    file.push_u16_be(0u16)
+
+    file.push_bytes(rec0.view_of())
+    file.push_bytes(text_rec)
+    file.push_bytes(huff.view_of())
+    file.push_bytes(cdic.view_of())
+
+    let mv: MobiView = MobiView.parse(file.view_of())?
+    assert mv.palmdoc.compression == .HuffCdic
+    assert bytes_eq(mv.title_bytes(), b"HuffBook")
+    assert mv.extract_text()? == "Kindle HUFF! "
+}
+
+// ---------------------------------------------------------------------------
+// 8. Upstream `mobi-rs` Fuzz-Regression Corpus (Must All Fail Safely, 0 Traps)
+// ---------------------------------------------------------------------------
+
+test "upstream_mobi_rs_regression_fuzz_corpus_never_traps" {
+    // Regression 1: `test_no_records` (first 80 bytes with num_records = 0)
+    let r1: [u8] = [
+        173u8, 21u8, 58u8, 173u8, 252u8, 173u8, 173u8, 173u8, 173u8, 173u8, 173u8, 173u8, 165u8, 173u8, 173u8, 173u8,
+        0u8, 0u8, 0u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 139u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+        0u8, 50u8, 3u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 50u8, 3u8, 0u8, 0u8,
+        0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 50u8, 3u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+        0u8, 0u8, 0u8, 3u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 255u8,
+    ]
+    let res1: Result<MobiView, MobiError> = try MobiView.parse(r1)
+    assert res1.is_err()
+
+    // Regression 2: `full_name_offset` overflowing u32 or pointing backwards into header
+    let w: MobiWriter = MobiWriter.new("BackwardsName")
+    w.append_text("hello")
+    let buf: Vec<u8> = w.finish()?
+    let v: MobiView = MobiView.parse(buf.view_of())?
+    let rec0_off: u64 = v.pdb.record_info(0u32)?.offset.to_u64()
+    // Patch full_name_offset (rec0_off + 16 + 68 = rec0_off + 84) to 10 (inside PalmDOC header)
+    buf[rec0_off + 84u64] = 0u8
+    buf[rec0_off + 85u64] = 0u8
+    buf[rec0_off + 86u64] = 0u8
+    buf[rec0_off + 87u64] = 10u8
+    let res2: Result<MobiView, MobiError> = try MobiView.parse(buf.view_of())
+    assert res2.err() == .Some(.FullNameOutOfBounds { offset: 10u32, length: 13u32 })
+
+    // Regression 3: `full_name_offset` = 0xFFFF_FFF0 (u32 overflow attack)
+    buf[rec0_off + 84u64] = 0xFFu8
+    buf[rec0_off + 85u64] = 0xFFu8
+    buf[rec0_off + 86u64] = 0xFFu8
+    buf[rec0_off + 87u64] = 0xF0u8
+    let res3: Result<MobiView, MobiError> = try MobiView.parse(buf.view_of())
+    assert res3.err() == .Some(.FullNameOutOfBounds { offset: 0xFFFF_FFF0u32, length: 13u32 })
+
+    // Regression 4: empty & truncated inputs
+    let res_empty: Result<MobiView, MobiError> = try MobiView.parse([])
+    assert res_empty.err() == .Some(.UnexpectedEof)
+}
+
+test "pdb_generic_container_non_ebook_and_empty_records" {
+    let b: std.bytes.Bytes = std.bytes.Bytes.zeroed(80u64)
+    b.copy_from_str(0u64, "CustomPalmDB", 0u64, 12u64)
+    b.put_u32_be(60u64, 0x4441_5441u32) // "DATA"
+    b.put_u32_be(64u64, 0x5445_5354u32) // "TEST"
+    b.put_u16_be(76u64, 0u16)
+    let pdb: PdbView = PdbView.parse(b.view_of())?
+    assert bytes_eq(pdb.name(), b"CustomPalmDB")
+    assert pdb.record_count() == 0u16
+    let empty_it: RecordIter = pdb.records()
+    assert empty_it.next().is_none()
+    let r_oob: Result<RecordInfo, MobiError> = try pdb.record_info(0u32)
+    assert r_oob.err() == .Some(.InvalidRecordIndex { index: 0u32, count: 0u16 })
+}
+
+test "mobi_header_v2_minimal_length_and_unknown_encoding" {
+    // 16B PalmDOC + 104B minimal MOBI header
+    let rec0: std.bytes.Bytes = std.bytes.Bytes.zeroed(120u64)
+    rec0.put_u16_be(0u64, 1u16)        // NoCompression
+    rec0.put_u16_be(10u64, 4096u16)    // record_size
+    rec0.put_u32_be(16u64, MOBI_MAGIC)
+    rec0.put_u32_be(20u64, 104u32)     // header_len = 104 (< 232)
+    rec0.put_u32_be(24u64, 248u32)     // KF8
+    rec0.put_u32_be(28u64, 99999u32)   // Unknown encoding
+    rec0.put_u32_be(92u64, 0x0416u32)  // pt-BR
+
+    let mh: MobiHeader = MobiHeader.parse(rec0.view_of())?
+    assert mh.header_len == 104u32
+    assert mh.mobi_type == .Kf8
+    assert mh.text_encoding == .Unknown { code: 99999u32 }
+    assert mh.language == .Portuguese
+    assert mh.sub_language == 4u8
+    assert !mh.has_exth()
+    assert !mh.has_drm()
+    assert mh.first_content_record == 1u16
+    assert mh.extra_record_data_flags == 0u32
+
+    // Header length < 96 fails with MobiHeaderTooSmall
+    rec0.put_u32_be(20u64, 64u32)
+    let r_small: Result<MobiHeader, MobiError> = try MobiHeader.parse(rec0.view_of())
+    assert r_small.err() == .Some(.MobiHeaderTooSmall { length: 64u32 })
+}
+
+test "exth_truncation_and_record_too_small_rejection" {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_u32_be(EXTH_MAGIC)
+    b.push_u32_be(20u32)
+    b.push_u32_be(1u32)
+    b.push_u32_be(100u32)
+    b.push_u32_be(4u32) // < 8 bytes!
+    let r_small: Result<ExthView, MobiError> = try ExthView.parse(b.view_of(), 0u64, 16u32)
+    assert r_small.err() == .Some(.ExthRecordTooSmall { length: 4u32 })
+
+    // Record claiming 64 bytes when only 10 bytes remain
+    b.put_u32_be(16u64, 64u32)
+    let r_trunc: Result<ExthView, MobiError> = try ExthView.parse(b.view_of(), 0u64, 16u32)
+    assert r_trunc.err() == .Some(.ExthTruncated)
+}
+
+test "huff_cdic_validation_errors_bad_term_depth_and_dict_limit" {
+    // 1. Bad magic
+    let r_mag: Result<HuffCdicDecoder, MobiError> = try HuffCdicDecoder.from_huff(b"NOPE_SHORT_BUFFER_0123456789", MobiLimits.default())
+    assert r_mag.err() == .Some(.InvalidHuffHeader)
+
+    // 2. Bad term flag (code_len = 4 <= 8 with term = false)
+    let bad_huff: Vec<u8> = build_test_huff_record()
+    bad_huff[24u64 + 3u64] = 4u8 // code_len = 4, term bit 0x80 = 0
+    let r_term: Result<HuffCdicDecoder, MobiError> = try HuffCdicDecoder.from_huff(bad_huff.view_of(), MobiLimits.default())
+    assert r_term.err() == .Some(.HuffBadTerm { code_len: 4u8 })
+
+    // 3. Zero code_len
+    bad_huff[24u64 + 3u64] = 0x80u8 // code_len = 0
+    let r_zero: Result<HuffCdicDecoder, MobiError> = try HuffCdicDecoder.from_huff(bad_huff.view_of(), MobiLimits.default())
+    assert r_zero.err() == .Some(.HuffCodeLenOutOfBounds { code_len: 0u8 })
+
+    // 4. Dictionary entry limit (`max_huff_dict_entries = 2`, CDIC has 3)
+    let huff: Vec<u8> = build_test_huff_record()
+    let tight: MobiLimits = MobiLimits {
+        max_text_bytes: 4096u64,
+        max_record_output_bytes: 4096u64,
+        max_exth_records: 16u32,
+        max_huff_depth: 1u32,
+        max_huff_dict_entries: 2u32,
+    }
+    let dec: HuffCdicDecoder = HuffCdicDecoder.from_huff(huff.view_of(), tight)?
+    let phrases: Vec<Vec<u8>> = Vec.new<Vec<u8>>()
+    phrases.push(std.bytes.of_str("A"))
+    phrases.push(std.bytes.of_str("B"))
+    phrases.push(std.bytes.of_str("C"))
+    let cdic: Vec<u8> = build_test_cdic_record(phrases, [1u8, 1u8, 1u8])
+    let r_dlim: Result<(), MobiError> = try dec.add_cdic(cdic.view_of())
+    assert r_dlim.err() == .Some(.HuffDictTooLarge { entries: 3u32, limit: 2u32 })
+
+    // 5. Recursion depth exceeded (chain idx 2 -> idx 1 -> idx 0 with max_huff_depth = 1)
+    let tight_depth: MobiLimits = MobiLimits {
+        max_text_bytes: 4096u64,
+        max_record_output_bytes: 4096u64,
+        max_exth_records: 16u32,
+        max_huff_depth: 1u32,
+        max_huff_dict_entries: 16u32,
+    }
+    let dec_d: HuffCdicDecoder = HuffCdicDecoder.from_huff(huff.view_of(), tight_depth)?
+    let chain: Vec<Vec<u8>> = Vec.new<Vec<u8>>()
+    chain.push(std.bytes.of_str("LEAF")) // idx 0 (code `11`) resolved
+    let p1: Vec<u8> = Vec.new<u8>()
+    p1.push(0xFFu8)                      // idx 1 (code `10`) -> calls idx 0
+    chain.push(move p1)
+    let p2: Vec<u8> = Vec.new<u8>()
+    p2.push(0xAAu8)                      // idx 2 (code `01`) -> calls idx 1 (`10 10 10 10`)
+    chain.push(move p2)
+    let cdic_d: Vec<u8> = build_test_cdic_record(chain, [1u8, 0u8, 0u8])
+    dec_d.add_cdic(cdic_d.view_of())?
+    let out: Vec<u8> = Vec.new<u8>()
+    let r_dep: Result<u64, MobiError> = try dec_d.decompress_record_into([0x55u8], mut out, 1024u64)
+    assert r_dep.err() == .Some(.HuffRecursionDepthExceeded { depth: 2u32, limit: 1u32 })
+}
+
+test "mobi_writer_empty_book_and_utf8_multibyte_record_splitting" {
+    // 1. Empty book (0 text records)
+    let w0: MobiWriter = MobiWriter.new("EmptyBook")
+    let b0: Vec<u8> = w0.finish()?
+    let v0: MobiView = MobiView.parse(b0.view_of())?
+    assert v0.text_record_count() == 0u32
+    assert v0.extract_text()? == ""
+
+    // 2. Multi-byte UTF-8 (2B accented, 3B CJK, 4B emoji) split across tiny 64-byte records
+    let w1: MobiWriter = MobiWriter.new("UnicodeSplit")
+    w1.set_record_size(64u16)
+    w1.set_compression(.PalmDoc)
+    let uni: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < 20u64 {
+        uni.push_str("São Paulo 東京 🚀 café ")
+        i += 1u64
+    }
+    let expected: str = uni.to_str() ?? ""
+    w1.append_text(expected)
+    let b1: Vec<u8> = w1.finish()?
+
+    let v1: MobiView = MobiView.parse(b1.view_of())?
+    assert v1.text_record_count() >= 8u32
+    // Verify EVERY single decompressed record is independently valid UTF-8!
+    let scratch: Vec<u8> = Vec.with_capacity_u8(256u64)
+    let r: u32 = 0u32
+    while r < v1.text_record_count() {
+        scratch.clear()
+        let _ = v1.decompress_text_record_into(r, mut scratch, 256u64)?
+        assert std.bytes.is_valid_utf8(scratch.view_of())
+        r += 1u32
+    }
+    assert v1.extract_text()? == expected
+}
+
+test "mobi_view_minimal_header_len_and_trailing_data_integration" {
+    // Build a valid MOBI where Record 1 has extra_record_data_flags = 0x03 (bit 0 multibyte + bit 1 entry)
+    let w: MobiWriter = MobiWriter.new("TrailingFlagsBook")
+    w.set_compression(.NoCompression)
+    w.set_write_trailing_records(false)
+    // Raw record payload = "Hello!" + multibyte(0x00, 1B) + extra entry([0xFE, 0x82], 2B)
+    w.append_text_bytes([0x48u8, 0x65u8, 0x6Cu8, 0x6Cu8, 0x6Fu8, 0x21u8, 0x00u8, 0xFEu8, 0x82u8])
+    let buf: Vec<u8> = w.finish()?
+    // Patch extra_record_data_flags at rec0_off + 16 + 224 = rec0_off + 240 to 0x0000_0003
+    let v0: MobiView = MobiView.parse(buf.view_of())?
+    let rec0_off: u64 = v0.pdb.record_info(0u32)?.offset.to_u64()
+    buf[rec0_off + 240u64] = 0u8
+    buf[rec0_off + 241u64] = 0u8
+    buf[rec0_off + 242u64] = 0u8
+    buf[rec0_off + 243u64] = 3u8
+
+    let v: MobiView = MobiView.parse(buf.view_of())?
+    assert v.mobi.extra_record_data_flags == 3u32
+    assert bytes_eq(v.raw_text_record(0u32)?, b"Hello!")
+    assert v.extract_text()? == "Hello!"
+}
+
+test "palmdoc_truncated_tokens_fail_cleanly" {
+    // Truncated 0x01..0x08 literal run
+    let r1: Result<Vec<u8>, MobiError> = try palmdoc_decompress([0x04u8, 0x41u8, 0x42u8], 64u64)
+    assert r1 == .Err(.UnexpectedEof)
+
+    // Truncated 0x80..0xBF back-reference (missing second byte)
+    let r2: Result<Vec<u8>, MobiError> = try palmdoc_decompress([0x41u8, 0x80u8], 64u64)
+    assert r2 == .Err(.UnexpectedEof)
+
+    // Zero distance back-reference (0x8000 -> dist=0, len=3)
+    let r3: Result<Vec<u8>, MobiError> = try palmdoc_decompress([0x41u8, 0x80u8, 0x00u8], 64u64)
+    assert r3 == .Err(.InvalidPalmDocMatch { distance: 0u64, available: 1u64 })
+}
+
+test "exth_record_type_full_roundtrip" {
+    let codes: [u32] = [
+        1u32, 2u32, 3u32, 100u32, 101u32, 102u32, 103u32, 104u32, 105u32, 106u32,
+        107u32, 108u32, 109u32, 110u32, 111u32, 112u32, 113u32, 114u32, 115u32, 116u32,
+        117u32, 118u32, 119u32, 121u32, 125u32, 129u32, 200u32, 201u32, 202u32, 203u32,
+        204u32, 205u32, 206u32, 207u32, 208u32, 209u32, 300u32, 401u32, 402u32, 404u32,
+        405u32, 406u32, 501u32, 502u32, 503u32, 504u32, 505u32, 524u32, 525u32, 9999u32,
+    ]
+    assert codes.len() == 50u64
+    let i: u64 = 0u64
+    while i < codes.len() {
+        let rt: ExthRecordType = ExthRecordType.from_raw(codes[i])
+        assert rt.to_raw() == codes[i]
+        i += 1u64
+    }
+}
+
+test "mobi_view_anti_zip_bomb_text_limit" {
+    let w: MobiWriter = MobiWriter.new("BigBook")
+    w.set_compression(.PalmDoc)
+    w.append_text(make_sample_html(20u64))
+    let mobi_bytes: Vec<u8> = w.finish()?
+
+    let v: MobiView = MobiView.parse(mobi_bytes.view_of())?
+    let tight: MobiLimits = MobiLimits {
+        max_text_bytes: 512u64,
+        max_record_output_bytes: 4096u64,
+        max_exth_records: 64u32,
+        max_huff_depth: 16u32,
+        max_huff_dict_entries: 1024u32,
+    }
+    let out: Vec<u8> = Vec.new<u8>()
+    let r: Result<u64, MobiError> = try v.extract_raw_text_into(mut out, tight)
+    assert r.is_err()
+    assert out.is_empty()
+}

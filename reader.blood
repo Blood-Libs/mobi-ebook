@@ -1,0 +1,559 @@
+/// High-level zero-allocation `MobiView` reader, metadata accessors, text extraction
+/// pipeline (`NoCompression`, `PalmDoc`, `HuffCdic`), and embedded image extraction.
+namespace mobi_ebook
+
+/// Zero-allocation validated view over a `.mobi` or PalmDOC `.prc` e-book buffer.
+@derive(Copy)
+pub struct MobiView {
+    pub pdb: PdbView
+    pub palmdoc: PalmDocHeader
+    pub has_mobi_header: bool
+    pub mobi: MobiHeader
+    priv rec0_start: u64
+    priv rec0_end: u64
+    priv exth_start: u64
+    priv exth_end: u64
+    priv exth_header_len: u32
+    priv exth_count: u32
+    priv has_exth_block: bool
+    priv full_name_start: u64
+    priv full_name_end: u64
+}
+
+/// Parse and validate a `.mobi` or PalmDOC `.prc` buffer with default safety limits
+/// and zero heap allocations (`@budget(max_heap_allocs: 0)`).
+pub fn MobiView.parse(data: [u8]) -> MobiView fails { MobiError } {
+    MobiView.parse_with_limits(data, MobiLimits.default())?
+}
+
+/// Parse and validate a `.mobi` or PalmDOC `.prc` buffer with explicit `MobiLimits`
+/// and zero heap allocations (`@budget(max_heap_allocs: 0)`).
+pub fn MobiView.parse_with_limits(data: [u8], limits: MobiLimits) -> MobiView fails { MobiError } {
+    let pdb: PdbView = PdbView.parse_ebook(data)?
+    let rec0_info: RecordInfo = pdb.record_info(0u32)?
+    let rec0_start: u64 = rec0_info.offset.to_u64()
+    let rec0_end: u64 = if pdb.header.num_records > 1u16 {
+        pdb.record_info(1u32)?.offset.to_u64()
+    } else {
+        data.len()
+    }
+    if rec0_start > rec0_end || rec0_end > data.len() {
+        fail .RecordOffsetOutOfBounds { index: 0u16, offset: rec0_info.offset, file_len: data.len() }
+    }
+    let rec0: [u8] = data[rec0_start..rec0_end]
+    let palmdoc: PalmDocHeader = PalmDocHeader.parse(rec0)?
+
+    let has_mobi: bool = rec0.len() >= PALMDOC_HEADER_SIZE + 4u64
+        && std.bytes.load_u32_be(rec0, PALMDOC_HEADER_SIZE) == MOBI_MAGIC
+
+    if !has_mobi {
+        // Plain PalmDOC `.prc` without a `"MOBI"` header.
+        return MobiView {
+            pdb,
+            palmdoc,
+            has_mobi_header: false,
+            mobi: MobiHeader.empty(),
+            rec0_start,
+            rec0_end,
+            exth_start: 0u64,
+            exth_end: 0u64,
+            exth_header_len: 0u32,
+            exth_count: 0u32,
+            has_exth_block: false,
+            full_name_start: 0u64,
+            full_name_end: 0u64,
+        }
+    }
+
+    let mobi: MobiHeader = MobiHeader.parse(rec0)?
+
+    // Validate EXTH block if flag 0x40 is set.
+    let exth_start: u64 = 0u64
+    let exth_end: u64 = 0u64
+    let exth_header_len: u32 = 0u32
+    let exth_count: u32 = 0u32
+    let has_exth_block: bool = false
+
+    if mobi.has_exth() {
+        let exth_rel: u64 = PALMDOC_HEADER_SIZE + mobi.header_len.to_u64()
+        let ev: ExthView = ExthView.parse(rec0, exth_rel, limits.max_exth_records)?
+        // Recompute exact records span bounds relative to `data`.
+        let r_start: u64 = rec0_start + exth_rel + 12u64
+        let it: ExthRecordIter = ev.records()
+        let span: u64 = 0u64
+        loop {
+            let .Some(rec) = it.next() else { break }
+            span += 8u64 + rec.data.len()
+        }
+        exth_start = r_start
+        exth_end = r_start + span
+        exth_header_len = ev.header_len
+        exth_count = ev.record_count
+        has_exth_block = true
+    }
+
+    // Validate `full_name` slice inside Record 0 (or anywhere within `data` if Record 0 is followed
+    // directly by the name in stripped headers, matching upstream `records[0].offset + name_offset`).
+    let full_name_start: u64 = 0u64
+    let full_name_end: u64 = 0u64
+    if mobi.full_name_len > 0u32 {
+        let fn_rel: u64 = mobi.full_name_offset.to_u64()
+        let fn_len: u64 = mobi.full_name_len.to_u64()
+        let fn_abs: u64 = rec0_start + fn_rel
+        if fn_abs > data.len() || fn_len > data.len() - fn_abs {
+            fail .FullNameOutOfBounds { offset: mobi.full_name_offset, length: mobi.full_name_len }
+        }
+        // Reject backwards `full_name_offset` pointing inside the PalmDOC/MOBI header itself.
+        if fn_rel < PALMDOC_HEADER_SIZE + mobi.header_len.to_u64() {
+            fail .FullNameOutOfBounds { offset: mobi.full_name_offset, length: mobi.full_name_len }
+        }
+        full_name_start = fn_abs
+        full_name_end = fn_abs + fn_len
+    }
+
+    MobiView {
+        pdb,
+        palmdoc,
+        has_mobi_header: true,
+        mobi,
+        rec0_start,
+        rec0_end,
+        exth_start,
+        exth_end,
+        exth_header_len,
+        exth_count,
+        has_exth_block,
+        full_name_start,
+        full_name_end,
+    }
+}
+
+/// Zero-copy PalmDB header name (NUL-trimmed).
+pub fn MobiView.pdb_name(v: MobiView) -> [u8] {
+    v.pdb.name()
+}
+
+/// Zero-copy Record 0 `full_name` slice (empty slice if absent).
+pub fn MobiView.full_name(v: MobiView) -> [u8] {
+    if v.full_name_end > v.full_name_start {
+        v.pdb.data[v.full_name_start..v.full_name_end]
+    } else {
+        []
+    }
+}
+
+/// Return the zero-allocation `ExthView` if an EXTH header is present.
+pub fn MobiView.exth(v: MobiView) -> Option<ExthView> {
+    if !v.has_exth_block {
+        return .None
+    }
+    let rec0: [u8] = v.pdb.data[v.rec0_start..v.rec0_end]
+    let exth_rel: u64 = PALMDOC_HEADER_SIZE + v.mobi.header_len.to_u64()
+    let parsed: Result<ExthView, MobiError> = try ExthView.parse(rec0, exth_rel, v.exth_count)
+    match parsed {
+        .Ok(ev) => .Some(ev),
+        .Err(_) => .None,
+    }
+}
+
+/// Zero-allocation iterator over all EXTH records (empty iterator when no EXTH header exists).
+pub fn MobiView.exth_records(v: MobiView) -> ExthRecordIter {
+    match v.exth() {
+        .Some(ev) => ev.records(),
+        .None => ExthRecordIter.empty(),
+    }
+}
+
+/// Zero-copy lookup of the first EXTH record matching `kind`.
+pub fn MobiView.exth_first(v: MobiView, kind: ExthRecordType) -> Option<[u8]> {
+    if !v.has_exth_block {
+        return .None
+    }
+    let target: u32 = kind.to_raw()
+    let pos: u64 = v.exth_start
+    let rem: u32 = v.exth_count
+    while rem > 0u32 && v.exth_end - pos >= 8u64 {
+        let rt: u32 = std.bytes.load_u32_be(v.pdb.data, pos)
+        let rlen: u64 = std.bytes.load_u32_be(v.pdb.data, pos + 4u64).to_u64()
+        if rlen < 8u64 || rlen > v.exth_end - pos {
+            return .None
+        }
+        if rt == target {
+            return .Some(v.pdb.data[pos + 8u64..pos + rlen])
+        }
+        pos += rlen
+        rem -= 1u32
+    }
+    .None
+}
+
+/// Zero-copy lookup of the first 4-byte BE `u32` EXTH record matching `kind`.
+pub fn MobiView.exth_u32_be(v: MobiView, kind: ExthRecordType) -> Option<u32> {
+    match v.exth_first(kind) {
+        .Some(b) => if b.len() == 4u64 { .Some(std.bytes.load_u32_be(b, 0u64)) } else { .None },
+        .None => .None,
+    }
+}
+
+/// Effective book title bytes: EXTH `UpdatedTitle` (`503`) if present, otherwise Record 0
+/// `full_name`, falling back to the PalmDB database name.
+pub fn MobiView.title_bytes(v: MobiView) -> [u8] {
+    match v.exth_first(.UpdatedTitle) {
+        .Some(t) => t,
+        .None => {
+            if v.full_name_end > v.full_name_start {
+                v.pdb.data[v.full_name_start..v.full_name_end]
+            } else {
+                v.pdb.name()
+            }
+        }
+    }
+}
+
+pub fn MobiView.author_bytes(v: MobiView) -> Option<[u8]> {
+    v.exth_first(.Author)
+}
+
+pub fn MobiView.publisher_bytes(v: MobiView) -> Option<[u8]> {
+    v.exth_first(.Publisher)
+}
+
+pub fn MobiView.description_bytes(v: MobiView) -> Option<[u8]> {
+    v.exth_first(.Description)
+}
+
+pub fn MobiView.isbn_bytes(v: MobiView) -> Option<[u8]> {
+    v.exth_first(.Isbn)
+}
+
+pub fn MobiView.publish_date_bytes(v: MobiView) -> Option<[u8]> {
+    v.exth_first(.PublishDate)
+}
+
+pub fn MobiView.contributor_bytes(v: MobiView) -> Option<[u8]> {
+    v.exth_first(.Contributor)
+}
+
+pub fn MobiView.rights_bytes(v: MobiView) -> Option<[u8]> {
+    v.exth_first(.Rights)
+}
+
+pub fn MobiView.asin_bytes(v: MobiView) -> Option<[u8]> {
+    v.exth_first(.Asin)
+}
+
+pub fn MobiView.exth_language_bytes(v: MobiView) -> Option<[u8]> {
+    v.exth_first(.Language)
+}
+
+/// First PDB record index containing text content (typically `1`).
+pub fn MobiView.text_record_start(v: MobiView) -> u32 {
+    if v.has_mobi_header && v.mobi.first_content_record >= 1u16 {
+        v.mobi.first_content_record.to_u32()
+    } else {
+        1u32
+    }
+}
+
+/// Number of readable text records (`palmdoc.record_count`, clamped to available PDB records).
+pub fn MobiView.text_record_count(v: MobiView) -> u32 {
+    let total: u32 = v.pdb.header.num_records.to_u32()
+    let start: u32 = v.text_record_start()
+    if start >= total {
+        return 0u32
+    }
+    let avail: u32 = total - start
+    let declared: u32 = v.palmdoc.record_count.to_u32()
+    if declared < avail { declared } else { avail }
+}
+
+/// Zero-allocation iterator over the raw PDB records holding the book's text.
+pub fn MobiView.text_records(v: MobiView) -> RecordIter {
+    let start: u32 = v.text_record_start()
+    let count: u32 = v.text_record_count()
+    v.pdb.records_range(start, start + count)
+}
+
+/// Return the raw compressed/uncompressed bytes of text record `text_idx` (`0..text_record_count`)
+/// with MOBI `extra_record_data_flags` trailing data already stripped (zero-alloc).
+pub fn MobiView.raw_text_record(v: MobiView, text_idx: u32) -> [u8] fails { MobiError } {
+    let count: u32 = v.text_record_count()
+    if text_idx >= count {
+        fail .InvalidRecordIndex { index: text_idx, count: count.to_u16() }
+    }
+    let rec: [u8] = v.pdb.record_bytes(v.text_record_start() + text_idx)?
+    if v.has_mobi_header && v.mobi.extra_record_data_flags != 0u32 {
+        strip_trailing_data(rec, v.mobi.extra_record_data_flags)?
+    } else {
+        rec
+    }
+}
+
+/// Decompress a single `NoCompression` or `PalmDoc` text record into `dst` (zero-alloc
+/// when `dst` has enough pre-allocated spare capacity). Fails if encrypted or `HuffCdic`
+/// (use `huff_decoder` + `HuffCdicDecoder.decompress_record_into` or `extract_raw_text_into`).
+pub fn MobiView.decompress_text_record_into(
+    v: MobiView,
+    text_idx: u32,
+    mut dst: Vec<u8>,
+    max_record_bytes: u64,
+) -> u64 fails { MobiError } {
+    if v.palmdoc.encryption != .None {
+        fail .EncryptedContent { encryption: v.palmdoc.encryption.to_raw() }
+    }
+    let rec: [u8] = v.raw_text_record(text_idx)?
+    match v.palmdoc.compression {
+        .NoCompression => {
+            if rec.len() > max_record_bytes {
+                fail .OutputTooLarge { needed: rec.len(), limit: max_record_bytes }
+            }
+            dst.push_bytes(rec)
+            rec.len()
+        }
+        .PalmDoc => {
+            palmdoc_decompress_into(rec, mut dst, max_record_bytes)?
+        }
+        .HuffCdic => {
+            fail .MissingHuffRecords
+        }
+    }
+}
+
+/// Construct a `HuffCdicDecoder` from the HUFF and CDIC records referenced by the MOBI header.
+pub fn MobiView.huff_decoder(v: MobiView, limits: MobiLimits) -> HuffCdicDecoder fails { MobiError } {
+    if !v.has_mobi_header || v.mobi.huffman_record_count == 0u32 {
+        fail .MissingHuffRecords
+    }
+    let huff_start: u32 = v.mobi.huffman_record_offset
+    let huff_count: u32 = v.mobi.huffman_record_count
+    let total: u32 = v.pdb.header.num_records.to_u32()
+    if huff_start >= total || huff_count > total - huff_start {
+        fail .MissingHuffRecords
+    }
+    let huff_rec: [u8] = v.pdb.record_bytes(huff_start)?
+    let dec: HuffCdicDecoder = HuffCdicDecoder.from_huff(huff_rec, limits)?
+    let i: u32 = 1u32
+    while i < huff_count {
+        let cdic_rec: [u8] = v.pdb.record_bytes(huff_start + i)?
+        dec.add_cdic(cdic_rec)?
+        i += 1u32
+    }
+    dec
+}
+
+/// Decompress all readable text records into `dst` (raw book encoding bytes),
+/// supporting `NoCompression`, `PalmDoc`, and `HuffCdic` under `limits`.
+pub fn MobiView.extract_raw_text_into(
+    v: MobiView,
+    mut dst: Vec<u8>,
+    limits: MobiLimits,
+) -> u64 fails { MobiError } {
+    if v.palmdoc.encryption != .None {
+        fail .EncryptedContent { encryption: v.palmdoc.encryption.to_raw() }
+    }
+    let start_len: u64 = dst.len()
+    let count: u32 = v.text_record_count()
+    errdefer {
+        dst.truncate(start_len)
+    }
+
+    match v.palmdoc.compression {
+        .NoCompression => {
+            let i: u32 = 0u32
+            while i < count {
+                let rec: [u8] = v.raw_text_record(i)?
+                let written: u64 = dst.len() - start_len
+                if rec.len() > limits.max_text_bytes - written {
+                    fail .OutputTooLarge { needed: written + rec.len(), limit: limits.max_text_bytes }
+                }
+                dst.push_bytes(rec)
+                i += 1u32
+            }
+        }
+        .PalmDoc => {
+            let i: u32 = 0u32
+            while i < count {
+                let rec: [u8] = v.raw_text_record(i)?
+                let written: u64 = dst.len() - start_len
+                let rem_total: u64 = limits.max_text_bytes - written
+                let cap: u64 = if limits.max_record_output_bytes < rem_total {
+                    limits.max_record_output_bytes
+                } else {
+                    rem_total
+                }
+                let _ = palmdoc_decompress_into(rec, mut dst, cap)?
+                i += 1u32
+            }
+        }
+        .HuffCdic => {
+            let dec: HuffCdicDecoder = v.huff_decoder(limits)?
+            let i: u32 = 0u32
+            while i < count {
+                let rec: [u8] = v.raw_text_record(i)?
+                let written: u64 = dst.len() - start_len
+                let rem_total: u64 = limits.max_text_bytes - written
+                let cap: u64 = if limits.max_record_output_bytes < rem_total {
+                    limits.max_record_output_bytes
+                } else {
+                    rem_total
+                }
+                let _ = dec.decompress_record_into(rec, mut dst, cap)?
+                i += 1u32
+            }
+        }
+    }
+
+    dst.len() - start_len
+}
+
+/// Extract all decompressed raw text bytes using default limits.
+pub fn MobiView.extract_raw_text(v: MobiView) -> Vec<u8> fails { MobiError } {
+    let limits: MobiLimits = MobiLimits.default()
+    let cap: u64 = if v.palmdoc.text_length.to_u64() <= limits.max_text_bytes {
+        v.palmdoc.text_length.to_u64()
+    } else {
+        4096u64
+    }
+    let out: Vec<u8> = Vec.with_capacity_u8(cap)
+    let _ = v.extract_raw_text_into(mut out, limits)?
+    out
+}
+
+/// Extract and strictly decode the entire book text as UTF-8 (`TextEncoding.Utf8` or `Cp1252`).
+pub fn MobiView.extract_text(v: MobiView) -> str fails { MobiError } {
+    let raw: Vec<u8> = v.extract_raw_text()?
+    decode_text_bytes(raw.view_of(), v.mobi.text_encoding)?
+}
+
+/// Extract and lossily decode the entire book text as UTF-8.
+pub fn MobiView.extract_text_lossy(v: MobiView) -> str fails { MobiError } {
+    let raw: Vec<u8> = v.extract_raw_text()?
+    decode_text_bytes_lossy(raw.view_of(), v.mobi.text_encoding)
+}
+
+// ---------------------------------------------------------------------------
+// Embedded Image Extraction (`first_image_index`)
+// ---------------------------------------------------------------------------
+
+/// Classify whether a post-text PDB record payload is an embedded image record rather than
+/// a structural MOBI metadata/index/EOF record (matching MobileRead / `mobi 0.8.0`).
+pub fn is_image_record(rec: [u8]) -> bool {
+    if rec.len() < 4u64 {
+        return false
+    }
+    let magic: u32 = std.bytes.load_u32_be(rec, 0u64)
+    magic != FLIS_MAGIC
+        && magic != FCIS_MAGIC
+        && magic != 0x5352_4353u32 // "SRCS"
+        && magic != 0x5245_5343u32 // "RESC"
+        && magic != 0x424F_554Eu32 // "BOUN"
+        && magic != 0x4644_5354u32 // "FDST"
+        && magic != 0x4441_5450u32 // "DATP"
+        && magic != 0x4155_4449u32 // "AUDI"
+        && magic != 0x5649_4445u32 // "VIDE"
+        && magic != 0x494E_4458u32 // "INDX"
+        && magic != 0xE98E_0D0Au32 // EOF marker "\xE9\x8E\r\n"
+}
+
+/// Resolve the absolute PDB record index of the cover image (`first_image_index + EXTH 201`),
+/// if both are present and within bounds.
+pub fn MobiView.cover_record_index(v: MobiView) -> Option<u32> {
+    if !v.has_mobi_header || v.mobi.first_image_index == NO_OFFSET_U32 {
+        return .None
+    }
+    let .Some(rel) = v.exth_u32_be(.CoverOffset) else { return .None }
+    let idx: u64 = v.mobi.first_image_index.to_u64() + rel.to_u64()
+    if idx < v.pdb.header.num_records.to_u64() {
+        .Some(idx.to_u32())
+    } else {
+        .None
+    }
+}
+
+/// Resolve the absolute PDB record index of the thumbnail image (`first_image_index + EXTH 202`).
+pub fn MobiView.thumb_record_index(v: MobiView) -> Option<u32> {
+    if !v.has_mobi_header || v.mobi.first_image_index == NO_OFFSET_U32 {
+        return .None
+    }
+    let .Some(rel) = v.exth_u32_be(.ThumbOffset) else { return .None }
+    let idx: u64 = v.mobi.first_image_index.to_u64() + rel.to_u64()
+    if idx < v.pdb.header.num_records.to_u64() {
+        .Some(idx.to_u32())
+    } else {
+        .None
+    }
+}
+
+/// Count embedded image records starting at `first_image_index` without allocating.
+pub fn MobiView.image_count(v: MobiView) -> u32 {
+    if !v.has_mobi_header || v.mobi.first_image_index == NO_OFFSET_U32 {
+        return 0u32
+    }
+    let total: u32 = v.pdb.header.num_records.to_u32()
+    let idx: u32 = v.mobi.first_image_index
+    let found: u32 = 0u32
+    while idx < total {
+        let r: Result<[u8], MobiError> = try v.pdb.record_bytes(idx)
+        match r {
+            .Ok(bytes) => {
+                if is_image_record(bytes) {
+                    found += 1u32
+                }
+            }
+            .Err(_) => {}
+        }
+        idx += 1u32
+    }
+    found
+}
+
+/// Return the zero-copy byte slice of the `image_idx`-th embedded image (`0..image_count()`).
+pub fn MobiView.image_record_bytes(v: MobiView, image_idx: u32) -> Option<[u8]> {
+    if !v.has_mobi_header || v.mobi.first_image_index == NO_OFFSET_U32 {
+        return .None
+    }
+    let total: u32 = v.pdb.header.num_records.to_u32()
+    let idx: u32 = v.mobi.first_image_index
+    let seen: u32 = 0u32
+    while idx < total {
+        let r: Result<[u8], MobiError> = try v.pdb.record_bytes(idx)
+        match r {
+            .Ok(bytes) => {
+                if is_image_record(bytes) {
+                    if seen == image_idx {
+                        return .Some(bytes)
+                    }
+                    seen += 1u32
+                }
+            }
+            .Err(_) => {}
+        }
+        idx += 1u32
+    }
+    .None
+}
+
+/// Extract all embedded image records into owned byte buffers.
+pub fn MobiView.extract_images(v: MobiView) -> Vec<Vec<u8>> {
+    let imgs: Vec<Vec<u8>> = Vec.new<Vec<u8>>()
+    if !v.has_mobi_header || v.mobi.first_image_index == NO_OFFSET_U32 {
+        return imgs
+    }
+    let total: u32 = v.pdb.header.num_records.to_u32()
+    let idx: u32 = v.mobi.first_image_index
+    while idx < total {
+        let r: Result<[u8], MobiError> = try v.pdb.record_bytes(idx)
+        match r {
+            .Ok(bytes) => {
+                if is_image_record(bytes) {
+                    let copy: Vec<u8> = Vec.with_capacity_u8(bytes.len())
+                    copy.push_bytes(bytes)
+                    imgs.push(move copy)
+                }
+            }
+            .Err(_) => {}
+        }
+        idx += 1u32
+    }
+    imgs
+}

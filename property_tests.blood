@@ -1,0 +1,281 @@
+/// Zero-allocation `@budget(max_heap_allocs: 0)` proofs for `PdbView`, `MobiView`,
+/// `ExthRecordIter`, `strip_trailing_data`, and `palmdoc_decompress_into`, plus `std.Tape`
+/// property round-trip and mutation-fuzzing tests.
+namespace mobi_ebook
+
+// ---------------------------------------------------------------------------
+// 1. @budget(max_heap_allocs: 0) Proofs
+// ---------------------------------------------------------------------------
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_pdb_walk(data: [u8]) -> u64 fails { MobiError } {
+    let pdb: PdbView = PdbView.parse_ebook(data)?
+    let total: u64 = pdb.name().len()
+    let it: RecordIter = pdb.records()
+    loop {
+        let .Some(rec) = it.next() else { break }
+        total += rec.data.len() + rec.info.unique_id.to_u64()
+    }
+    total
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_mobi_exth_and_palmdoc(
+    data: [u8],
+    mut scratch: Vec<u8>,
+) -> u64 fails { MobiError } {
+    let view: MobiView = MobiView.parse(data)?
+    let acc: u64 = view.pdb_name().len() + view.title_bytes().len()
+    match view.author_bytes() {
+        .Some(a) => { acc += a.len() }
+        .None => {}
+    }
+    match view.publisher_bytes() {
+        .Some(p) => { acc += p.len() }
+        .None => {}
+    }
+    match view.isbn_bytes() {
+        .Some(isbn) => { acc += isbn.len() }
+        .None => {}
+    }
+    let eit: ExthRecordIter = view.exth_records()
+    loop {
+        let .Some(rec) = eit.next() else { break }
+        acc += rec.raw_type.to_u64() + rec.data.len()
+    }
+    let n_recs: u32 = view.text_record_count()
+    let i: u32 = 0u32
+    while i < n_recs {
+        scratch.clear()
+        let wrote: u64 = view.decompress_text_record_into(i, mut scratch, 8192u64)?
+        if !std.bytes.is_valid_utf8(scratch.view_of()) {
+            fail .InvalidUtf8
+        }
+        acc += wrote
+        i += 1u32
+    }
+    acc + view.image_count().to_u64()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_palmdoc_into(src: [u8], mut dst: Vec<u8>) -> u64 fails { MobiError } {
+    dst.clear()
+    palmdoc_decompress_into(src, mut dst, 8192u64)?
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_strip_trailing(rec: [u8], flags: u32) -> u64 fails { MobiError } {
+    let stripped: [u8] = strip_trailing_data(rec, flags)?
+    stripped.len()
+}
+
+test "budget_zero_alloc_pdb_view_record_iter" {
+    let w: MobiWriter = MobiWriter.new("ZeroAllocPDB")
+    w.append_text(make_sample_html(10u64))
+    let mobi_bytes: Vec<u8> = w.finish()?
+
+    let sum: u64 = zero_alloc_pdb_walk(mobi_bytes.view_of())?
+    assert sum > 0u64
+}
+
+test "budget_zero_alloc_mobi_view_exth_iter_and_palmdoc_decompress_into" {
+    let w: MobiWriter = MobiWriter.new("ZeroAllocMOBI")
+    w.set_author("A. Author")
+    w.set_publisher("ZeroAlloc Press")
+    w.set_isbn("9781234567897")
+    w.set_description("Streaming zero-allocation MOBI reading")
+    w.set_updated_title("ZeroAllocMOBI Updated")
+    w.append_text(make_sample_html(18u64))
+    let mobi_bytes: Vec<u8> = w.finish()?
+
+    let scratch: Vec<u8> = Vec.with_capacity_u8(8192u64)
+    let acc: u64 = zero_alloc_mobi_exth_and_palmdoc(mobi_bytes.view_of(), mut scratch)?
+    assert acc > 4096u64
+
+    // Standalone `palmdoc_decompress_into` zero-alloc proof
+    let raw: Vec<u8> = std.bytes.of_str(make_sample_html(4u64))
+    let comp: Vec<u8> = palmdoc_compress(raw.view_of())
+    let n: u64 = zero_alloc_palmdoc_into(comp.view_of(), mut scratch)?
+    assert n == raw.len()
+    assert std.bytes.eq(scratch.view_of(), raw.view_of())
+
+    // Standalone `strip_trailing_data` zero-alloc proof
+    let tr: [u8] = [0x41u8, 0x42u8, 0x43u8, 0x00u8, 0x99u8, 0x82u8]
+    assert zero_alloc_strip_trailing(tr, 0x03u32)? == 3u64
+}
+
+// ---------------------------------------------------------------------------
+// 2. std.Tape Property & Mutation-Fuzzing Tests
+// ---------------------------------------------------------------------------
+
+test "prop_palmdoc_lz77_roundtrip_arbitrary" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let mode: u64 = t.pick(5u64)
+    let len: u64 = t.pick(600u64)
+    let raw: Vec<u8> = Vec.with_capacity_u8(len)
+    let i: u64 = 0u64
+    while i < len {
+        let b: u8 = if mode == 0u64 {
+            // Highly repetitive ASCII + spaces (triggers space+char and overlap RLE)
+            let k: u64 = t.pick(6u64)
+            if k == 0u64 { 0x20u8 } else { (0x61u64 + k).to_u8() }
+        } else if mode == 1u64 {
+            // Single-byte runs
+            0x41u8
+        } else if mode == 2u64 {
+            // Escaped control / high bytes (0x01..0x08 and 0x80..0xFF)
+            if t.pick(2u64) == 0u64 { (1u64 + t.pick(8u64)).to_u8() } else { (0x80u64 + t.pick(128u64)).to_u8() }
+        } else if mode == 3u64 {
+            // Realistic printable text
+            (0x20u64 + t.pick(95u64)).to_u8()
+        } else {
+            // Fully arbitrary 0..=255 bytes
+            t.pick(256u64).to_u8()
+        }
+        raw.push(b)
+        i += 1u64
+    }
+
+    let c1: Vec<u8> = palmdoc_compress(raw.view_of())
+    let d1: Vec<u8> = palmdoc_decompress(c1.view_of(), 4096u64)?
+    assert std.bytes.eq(d1.view_of(), raw.view_of())
+
+    let c2: Vec<u8> = palmdoc_compress_compat(raw.view_of())
+    let d2: Vec<u8> = palmdoc_decompress(c2.view_of(), 4096u64)?
+    assert std.bytes.eq(d2.view_of(), raw.view_of())
+}
+
+test "prop_mobi_writer_roundtrip_multi_record" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let use_palmdoc: bool = t.pick(2u64) == 0u64
+    let rec_size: u16 = if t.pick(2u64) == 0u64 { 256u16 } else { 512u16 }
+    let reps: u64 = t.pick(16u64) + 1u64
+
+    let body: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < reps {
+        body.push_str("<p>Section ")
+        body.push_u64(i)
+        body.push_str(": café résumé naïve — Blood MOBI container round-trip test ")
+        body.push_u64(t.pick(1000u64))
+        body.push_str(".</p>\n")
+        i += 1u64
+    }
+    let expected: str = body.to_str() ?? ""
+
+    let w: MobiWriter = MobiWriter.new("PropBook")
+    w.set_compression(if use_palmdoc { .PalmDoc } else { .NoCompression })
+    w.set_record_size(rec_size)
+    w.set_author("Property Tester")
+    w.set_isbn("9780000000001")
+    w.append_text(expected)
+    let mobi: Vec<u8> = w.finish()?
+
+    let view: MobiView = MobiView.parse(mobi.view_of())?
+    assert std.bytes.eq(view.author_bytes() ?? [], b"Property Tester")
+    assert view.extract_text()? == expected
+}
+
+test "prop_fuzz_mobi_parse_and_extract_never_traps" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let kind: u64 = t.pick(3u64)
+    let mutated: Vec<u8> = Vec.new<u8>()
+
+    if kind == 0u64 {
+        let w: MobiWriter = MobiWriter.new("FuzzTarget")
+        w.set_author("Fuzzer")
+        w.set_record_size(128u16)
+        w.append_text("<p>Fuzzing MOBI container headers and records safely.</p>")
+        let base: Vec<u8> = w.finish()?
+        mutated.push_bytes(base.view_of())
+    } else if kind == 1u64 {
+        let w: MobiWriter = MobiWriter.new("FuzzPrc")
+        w.set_palmdoc_only(true)
+        w.append_text("PalmDOC fuzz target")
+        let base: Vec<u8> = w.finish()?
+        mutated.push_bytes(base.view_of())
+    } else {
+        let rlen: u64 = t.pick(256u64)
+        let i: u64 = 0u64
+        while i < rlen {
+            mutated.push(t.pick(256u64).to_u8())
+            i += 1u64
+        }
+    }
+
+    if !mutated.is_empty() {
+        let flips: u64 = t.pick(8u64) + 1u64
+        let f: u64 = 0u64
+        while f < flips {
+            let idx: u64 = t.pick(mutated.len())
+            let mask: u8 = (1u64 << t.pick(8u64)).to_u8()
+            mutated[idx] = mutated[idx] ^ mask
+            f += 1u64
+        }
+        if t.pick(3u64) == 0u64 {
+            let trunc: u64 = t.pick(mutated.len())
+            mutated.truncate(trunc)
+        }
+    }
+
+    let tight: MobiLimits = MobiLimits {
+        max_text_bytes: 8192u64,
+        max_record_output_bytes: 4096u64,
+        max_exth_records: 64u32,
+        max_huff_depth: 8u32,
+        max_huff_dict_entries: 256u32,
+    }
+    let parsed: Result<MobiView, MobiError> = try MobiView.parse_with_limits(mutated.view_of(), tight)
+    assert parsed.is_ok() || parsed.is_err()
+    match parsed {
+        .Ok(view) => {
+            let _ = view.title_bytes()
+            let _ = view.image_count()
+            let eit: ExthRecordIter = view.exth_records()
+            loop {
+                let .Some(_) = eit.next() else { break }
+            }
+            let out: Vec<u8> = Vec.new<u8>()
+            let ext: Result<u64, MobiError> = try view.extract_raw_text_into(mut out, tight)
+            assert ext.is_ok() || ext.is_err()
+        }
+        .Err(_) => {}
+    }
+}
+
+test "prop_fuzz_palmdoc_and_trailing_never_traps" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let len: u64 = t.pick(128u64)
+    let data: Vec<u8> = Vec.with_capacity_u8(len)
+    let i: u64 = 0u64
+    while i < len {
+        data.push(t.pick(256u64).to_u8())
+        i += 1u64
+    }
+    let flags: u32 = t.pick(64u64).to_u32()
+    let tr: Result<[u8], MobiError> = try strip_trailing_data(data.view_of(), flags)
+    assert tr.is_ok() || tr.is_err()
+
+    let dec: Result<Vec<u8>, MobiError> = try palmdoc_decompress(data.view_of(), 2048u64)
+    assert dec.is_ok() || dec.is_err()
+}
+
+test "prop_fuzz_huff_cdic_never_traps" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let len: u64 = t.pick(128u64)
+    let raw: Vec<u8> = Vec.with_capacity_u8(len)
+    let i: u64 = 0u64
+    while i < len {
+        raw.push(t.pick(256u64).to_u8())
+        i += 1u64
+    }
+    let tight: MobiLimits = MobiLimits {
+        max_text_bytes: 2048u64,
+        max_record_output_bytes: 1024u64,
+        max_exth_records: 32u32,
+        max_huff_depth: 8u32,
+        max_huff_dict_entries: 64u32,
+    }
+    let r: Result<HuffCdicDecoder, MobiError> = try HuffCdicDecoder.from_huff(raw.view_of(), tight)
+    assert r.is_ok() || r.is_err()
+}

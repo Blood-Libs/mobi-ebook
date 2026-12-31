@@ -1,0 +1,163 @@
+/// Structured error types, format constants, and anti-zip-bomb limits for `mobi_ebook`.
+namespace mobi_ebook
+
+/// Fixed byte length of the PalmDB (PDB) file header.
+pub const PDB_HEADER_SIZE: u64 = 78u64
+
+/// Fixed byte length of each PalmDB record index entry (`offset: u32`, `attrs: u8`, `id: u24`).
+pub const PDB_RECORD_INFO_SIZE: u64 = 8u64
+
+/// Fixed byte length of the PalmDOC header at the start of Record 0.
+pub const PALMDOC_HEADER_SIZE: u64 = 16u64
+
+/// Default uncompressed record size for PalmDOC/MOBI text records (4096 bytes).
+pub const DEFAULT_RECORD_SIZE: u16 = 4096u16
+
+/// PalmDB type identifier `"BOOK"` (`0x424F4F4B` BE).
+pub const PDB_TYPE_BOOK: u32 = 0x424F_4F4Bu32
+
+/// PalmDB type identifier `"TEXt"` (`0x54455874` BE, classic PalmDOC).
+pub const PDB_TYPE_TEXT_LOWER: u32 = 0x5445_5874u32
+
+/// PalmDB type identifier `"TEXT"` (`0x54455854` BE).
+pub const PDB_TYPE_TEXT_UPPER: u32 = 0x5445_5854u32
+
+/// PalmDB creator identifier `"MOBI"` (`0x4D4F4249` BE).
+pub const PDB_CREATOR_MOBI: u32 = 0x4D4F_4249u32
+
+/// PalmDB creator identifier `"REAd"` (`0x52454164` BE, classic PalmDOC).
+pub const PDB_CREATOR_READ_LOWER: u32 = 0x5245_4164u32
+
+/// PalmDB creator identifier `"READ"` (`0x52454144` BE).
+pub const PDB_CREATOR_READ_UPPER: u32 = 0x5245_4144u32
+
+/// MOBI header magic `"MOBI"` (`0x4D4F4249` BE).
+pub const MOBI_MAGIC: u32 = 0x4D4F_4249u32
+
+/// EXTH header magic `"EXTH"` (`0x45585448` BE).
+pub const EXTH_MAGIC: u32 = 0x4558_5448u32
+
+/// HUFF dictionary record magic `"HUFF"` (`0x48554646` BE).
+pub const HUFF_MAGIC: u32 = 0x4855_4646u32
+
+/// CDIC phrase dictionary record magic `"CDIC"` (`0x43444943` BE).
+pub const CDIC_MAGIC: u32 = 0x4344_4943u32
+
+/// FLIS trailing record magic `"FLIS"` (`0x464C4953` BE).
+pub const FLIS_MAGIC: u32 = 0x464C_4953u32
+
+/// FCIS trailing record magic `"FCIS"` (`0x46434953` BE).
+pub const FCIS_MAGIC: u32 = 0x4643_4953u32
+
+/// Sentinel value indicating an absent 32-bit offset/index in MOBI headers.
+pub const NO_OFFSET_U32: u32 = 0xFFFF_FFFFu32
+
+/// Bit in `exth_flags` indicating an EXTH header immediately follows the MOBI header.
+pub const EXTH_FLAG_PRESENT: u32 = 0x40u32
+
+/// Default maximum total decompressed text bytes (128 MiB).
+pub const DEFAULT_MAX_TEXT_BYTES: u64 = 134_217_728u64
+
+/// Default maximum decompressed bytes per individual text record (64 KiB).
+pub const DEFAULT_MAX_RECORD_OUTPUT_BYTES: u64 = 65_536u64
+
+/// Default maximum EXTH records accepted during header validation.
+pub const DEFAULT_MAX_EXTH_RECORDS: u32 = 16_384u32
+
+/// Default maximum recursive phrase expansion depth in HUFF/CDIC decompression.
+pub const DEFAULT_MAX_HUFF_DEPTH: u32 = 32u32
+
+/// Default maximum total CDIC phrase dictionary entries accepted in HUFF/CDIC mode.
+pub const DEFAULT_MAX_HUFF_DICT_ENTRIES: u32 = 262_144u32
+
+/// Safety limits guarding against malformed headers, deep HUFF/CDIC recursion, and zip bombs.
+@derive(Copy, Eq, Show)
+pub struct MobiLimits {
+    pub max_text_bytes: u64
+    pub max_record_output_bytes: u64
+    pub max_exth_records: u32
+    pub max_huff_depth: u32
+    pub max_huff_dict_entries: u32
+}
+
+pub fn MobiLimits.default() -> MobiLimits {
+    MobiLimits {
+        max_text_bytes: DEFAULT_MAX_TEXT_BYTES,
+        max_record_output_bytes: DEFAULT_MAX_RECORD_OUTPUT_BYTES,
+        max_exth_records: DEFAULT_MAX_EXTH_RECORDS,
+        max_huff_depth: DEFAULT_MAX_HUFF_DEPTH,
+        max_huff_dict_entries: DEFAULT_MAX_HUFF_DICT_ENTRIES,
+    }
+}
+
+/// Structured error returned by all MOBI / PalmDOC / PalmDB parsing, decompression,
+/// and writing operations.
+@derive(Copy, Eq, Show)
+pub enum MobiError {
+    /// Input buffer ended before a required header, record table entry, or payload completed.
+    UnexpectedEof
+    /// File begins with the Amazon Topaz (`"TPZ"`) signature, which is not a MOBI container.
+    TopazFormat
+    /// File begins with the Amazon KFX (`"\xEADRMION\xEE"`) signature, which is not a MOBI container.
+    KfxFormat
+    /// PalmDB type identifier was not `"BOOK"`, `"TEXt"`, or `"TEXT"`.
+    InvalidPdbType { type_id: u32 }
+    /// PalmDB creator identifier was not `"MOBI"`, `"REAd"`, or `"READ"`.
+    InvalidPdbCreator { creator_id: u32 }
+    /// PalmDB container declared zero records.
+    NoRecords
+    /// Record table offsets were not monotonically non-decreasing.
+    NonAscendingRecordOffset { index: u16, prev: u32, current: u32 }
+    /// Record table offset exceeded the input file length.
+    RecordOffsetOutOfBounds { index: u16, offset: u32, file_len: u64 }
+    /// Requested record index was out of range for the container.
+    InvalidRecordIndex { index: u32, count: u16 }
+    /// Unknown PalmDOC compression algorithm identifier.
+    InvalidPalmDocCompression { raw: u16 }
+    /// Unknown PalmDOC encryption identifier.
+    InvalidPalmDocEncryption { raw: u16 }
+    /// Record 0 MOBI header did not start with `"MOBI"`.
+    InvalidMobiMagic { magic: u32 }
+    /// MOBI header declared a length smaller than the minimum valid size or larger than Record 0.
+    MobiHeaderTooSmall { length: u32 }
+    /// MOBI `full_name_offset + full_name_len` fell outside Record 0.
+    FullNameOutOfBounds { offset: u32, length: u32 }
+    /// EXTH header did not start with `"EXTH"`.
+    InvalidExthMagic { magic: u32 }
+    /// EXTH record declared a byte length smaller than 8 bytes.
+    ExthRecordTooSmall { length: u32 }
+    /// EXTH header or one of its records extended past the end of Record 0.
+    ExthTruncated
+    /// EXTH header declared more records than allowed by `MobiLimits.max_exth_records`.
+    TooManyExthRecords { count: u32, limit: u32 }
+    /// PalmDOC LZ77 back-reference distance was zero or exceeded available decoded bytes.
+    InvalidPalmDocMatch { distance: u64, available: u64 }
+    /// Trailing record data entry (`extra_record_data_flags`) was invalid or exceeded record length.
+    InvalidTrailingData
+    /// HUFF dictionary record was malformed or lacked `"HUFF"` + `0x18` header.
+    InvalidHuffHeader
+    /// CDIC dictionary record was malformed or lacked `"CDIC"` + `0x10` header.
+    InvalidCdicHeader
+    /// HUFF `dict1` code length was zero or exceeded 32 bits.
+    HuffCodeLenOutOfBounds { code_len: u8 }
+    /// HUFF `dict1` entry with `code_len <= 8` did not set its terminal flag.
+    HuffBadTerm { code_len: u8 }
+    /// HUFF/CDIC bitstream decoded an out-of-bounds or cyclic dictionary index.
+    HuffInvalidDictionaryIndex { index: u32, dict_len: u32 }
+    /// HUFF/CDIC recursive phrase expansion exceeded `MobiLimits.max_huff_depth`.
+    HuffRecursionDepthExceeded { depth: u32, limit: u32 }
+    /// HUFF/CDIC dictionary entry count exceeded `MobiLimits.max_huff_dict_entries`.
+    HuffDictTooLarge { entries: u32, limit: u32 }
+    /// HUFF/CDIC compression was requested, but HUFF/CDIC records were missing or out of bounds.
+    MissingHuffRecords
+    /// Decompressed output would exceed the configured byte limit.
+    OutputTooLarge { needed: u64, limit: u64 }
+    /// Text payload contained invalid UTF-8 bytes during strict decoding.
+    InvalidUtf8
+    /// Text payload contained an undefined Windows-1252 byte during strict decoding.
+    InvalidCp1252 { byte: u8 }
+    /// Book text is DRM-encrypted (`encryption != None`) and cannot be extracted without a key.
+    EncryptedContent { encryption: u16 }
+    /// Writer input exceeded PalmDB/MOBI format limits (e.g. > 65535 records or > 4 GiB).
+    InputTooLarge
+}

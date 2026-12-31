@@ -1,0 +1,476 @@
+/// Canonical `.mobi` and PalmDOC `.prc` binary container writer (`MobiWriter`),
+/// interoperable with Kindle readers, Calibre, and upstream `mobi 0.8.0`.
+namespace mobi_ebook
+
+/// Owned EXTH metadata record queued inside `MobiWriter`.
+priv struct ExthOwnedEntry {
+    priv raw_type: u32
+    priv data: Vec<u8>
+}
+
+/// Builder for generating valid Amazon Kindle `.mobi` and PalmDOC `.prc` e-book containers.
+pub struct MobiWriter {
+    priv pdb_name: Vec<u8>
+    priv title: Vec<u8>
+    priv compression: Compression
+    priv encoding: TextEncoding
+    priv mobi_type: MobiType
+    priv language: Language
+    priv sub_language: u8
+    priv record_size: u16
+    priv created_timestamp: u32
+    priv modified_timestamp: u32
+    priv unique_id: u32
+    priv write_trailing_records: bool
+    priv palmdoc_only: bool
+    priv exth_entries: Vec<ExthOwnedEntry>
+    priv text: Vec<u8>
+    priv images: Vec<Vec<u8>>
+}
+
+/// Create a new `MobiWriter` initialized with `title`, UTF-8 encoding, PalmDOC LZ77
+/// compression, 4096-byte records, English (US) locale, and canonical `FLIS`/`FCIS`/`EOF` records.
+pub fn MobiWriter.new(title: str) -> MobiWriter {
+    let tb: Vec<u8> = std.bytes.of_str(title)
+    let pb: Vec<u8> = Vec.with_capacity_u8(32u64)
+    let i: u64 = 0u64
+    let n: u64 = if tb.len() < 31u64 { tb.len() } else { 31u64 }
+    while i < n {
+        let c: u8 = tb[i]
+        pb.push(if c == 0x20u8 { 0x5Fu8 } else { c })
+        i += 1u64
+    }
+    MobiWriter {
+        pdb_name: pb,
+        title: tb,
+        compression: .PalmDoc,
+        encoding: .Utf8,
+        mobi_type: .MobipocketBook,
+        language: .English,
+        sub_language: 4u8,
+        record_size: DEFAULT_RECORD_SIZE,
+        created_timestamp: 1_700_000_000u32,
+        modified_timestamp: 1_700_000_000u32,
+        unique_id: 0x1234_5678u32,
+        write_trailing_records: true,
+        palmdoc_only: false,
+        exth_entries: Vec.new<ExthOwnedEntry>(),
+        text: Vec.new<u8>(),
+        images: Vec.new<Vec<u8>>(),
+    }
+}
+
+pub fn MobiWriter.set_pdb_name(mut w: MobiWriter, name: str) {
+    w.pdb_name = std.bytes.of_str(name)
+}
+
+pub fn MobiWriter.set_compression(mut w: MobiWriter, comp: Compression) {
+    w.compression = comp
+}
+
+pub fn MobiWriter.set_encoding(mut w: MobiWriter, enc: TextEncoding) {
+    w.encoding = enc
+}
+
+pub fn MobiWriter.set_mobi_type(mut w: MobiWriter, ty: MobiType) {
+    w.mobi_type = ty
+}
+
+pub fn MobiWriter.set_language(mut w: MobiWriter, lang: Language, sub_language: u8) {
+    w.language = lang
+    w.sub_language = sub_language
+}
+
+pub fn MobiWriter.set_record_size(mut w: MobiWriter, size: u16) {
+    w.record_size = if size == 0u16 { DEFAULT_RECORD_SIZE } else { size }
+}
+
+pub fn MobiWriter.set_timestamps(mut w: MobiWriter, created: u32, modified: u32) {
+    w.created_timestamp = created
+    w.modified_timestamp = modified
+}
+
+pub fn MobiWriter.set_unique_id(mut w: MobiWriter, id: u32) {
+    w.unique_id = id
+}
+
+pub fn MobiWriter.set_write_trailing_records(mut w: MobiWriter, enable: bool) {
+    w.write_trailing_records = enable
+}
+
+pub fn MobiWriter.set_palmdoc_only(mut w: MobiWriter, enable: bool) {
+    w.palmdoc_only = enable
+}
+
+pub fn MobiWriter.add_exth(mut w: MobiWriter, kind: ExthRecordType, data: [u8]) {
+    let copy: Vec<u8> = Vec.with_capacity_u8(data.len())
+    copy.push_bytes(data)
+    w.exth_entries.push(ExthOwnedEntry { raw_type: kind.to_raw(), data: copy })
+}
+
+pub fn MobiWriter.add_exth_str(mut w: MobiWriter, kind: ExthRecordType, value: str) {
+    w.exth_entries.push(ExthOwnedEntry {
+        raw_type: kind.to_raw(),
+        data: std.bytes.of_str(value),
+    })
+}
+
+pub fn MobiWriter.add_exth_u32(mut w: MobiWriter, kind: ExthRecordType, value: u32) {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4u64)
+    b.push_u32_be(value)
+    w.exth_entries.push(ExthOwnedEntry {
+        raw_type: kind.to_raw(),
+        data: b.into_vec(),
+    })
+}
+
+pub fn MobiWriter.set_author(mut w: MobiWriter, author: str) {
+    w.add_exth_str(.Author, author)
+}
+
+pub fn MobiWriter.set_publisher(mut w: MobiWriter, publisher: str) {
+    w.add_exth_str(.Publisher, publisher)
+}
+
+pub fn MobiWriter.set_description(mut w: MobiWriter, desc: str) {
+    w.add_exth_str(.Description, desc)
+}
+
+pub fn MobiWriter.set_isbn(mut w: MobiWriter, isbn: str) {
+    w.add_exth_str(.Isbn, isbn)
+}
+
+pub fn MobiWriter.set_subject(mut w: MobiWriter, subject: str) {
+    w.add_exth_str(.Subject, subject)
+}
+
+pub fn MobiWriter.set_publish_date(mut w: MobiWriter, date: str) {
+    w.add_exth_str(.PublishDate, date)
+}
+
+pub fn MobiWriter.set_rights(mut w: MobiWriter, rights: str) {
+    w.add_exth_str(.Rights, rights)
+}
+
+pub fn MobiWriter.set_language_tag(mut w: MobiWriter, tag: str) {
+    w.add_exth_str(.Language, tag)
+}
+
+pub fn MobiWriter.set_updated_title(mut w: MobiWriter, title: str) {
+    w.add_exth_str(.UpdatedTitle, title)
+}
+
+pub fn MobiWriter.append_text(mut w: MobiWriter, text: str) {
+    let b: Vec<u8> = std.bytes.of_str(text)
+    w.text.push_bytes(b.view_of())
+}
+
+pub fn MobiWriter.append_text_bytes(mut w: MobiWriter, bytes: [u8]) {
+    w.text.push_bytes(bytes)
+}
+
+pub fn MobiWriter.add_image(mut w: MobiWriter, bytes: [u8]) {
+    let copy: Vec<u8> = Vec.with_capacity_u8(bytes.len())
+    copy.push_bytes(bytes)
+    w.images.push(move copy)
+}
+
+/// Build the 36-byte canonical `FLIS` trailing record.
+priv fn build_flis_record() -> Vec<u8> {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(36u64)
+    b.push_u32_be(FLIS_MAGIC)
+    b.push_u32_be(8u32)
+    b.push_u16_be(65u16)
+    b.push_u16_be(0u16)
+    b.push_u32_be(0u32)
+    b.push_u32_be(NO_OFFSET_U32)
+    b.push_u16_be(1u16)
+    b.push_u16_be(3u16)
+    b.push_u32_be(3u32)
+    b.push_u32_be(1u32)
+    b.push_u32_be(NO_OFFSET_U32)
+    b.into_vec()
+}
+
+/// Build the 44-byte canonical `FCIS` trailing record referencing `text_length`.
+priv fn build_fcis_record(text_length: u32) -> Vec<u8> {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(44u64)
+    b.push_u32_be(FCIS_MAGIC)
+    b.push_u32_be(20u32)
+    b.push_u32_be(16u32)
+    b.push_u32_be(1u32)
+    b.push_u32_be(0u32)
+    b.push_u32_be(text_length)
+    b.push_u32_be(0u32)
+    b.push_u32_be(32u32)
+    b.push_u32_be(8u32)
+    b.push_u16_be(1u16)
+    b.push_u16_be(1u16)
+    b.push_u32_be(0u32)
+    b.into_vec()
+}
+
+/// Build the 4-byte canonical MOBI EOF marker (`\xE9\x8E\r\n`).
+priv fn build_eof_record() -> Vec<u8> {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4u64)
+    b.push_u32_be(0xE98E_0D0Au32)
+    b.into_vec()
+}
+
+/// Serialize the e-book into a complete, self-contained `.mobi` or `.prc` byte buffer.
+pub fn MobiWriter.finish(w: MobiWriter) -> Vec<u8> fails { MobiError } {
+    if w.compression == .HuffCdic {
+        fail .InvalidPalmDocCompression { raw: Compression.HuffCdic.to_raw() }
+    }
+    let text_len_u64: u64 = w.text.len()
+    if text_len_u64 > 0xFFFF_FFFFu64 {
+        fail .InputTooLarge
+    }
+    let text_len: u32 = text_len_u64.to_u32()
+    let rec_size: u64 = w.record_size.to_u64()
+
+    // 1. Split text into records (UTF-8 boundary-safe when encoding == Utf8).
+    let text_recs: Vec<Vec<u8>> = Vec.new<Vec<u8>>()
+    let pos: u64 = 0u64
+    let tv: [u8] = w.text.view_of()
+    while pos < text_len_u64 {
+        let end: u64 = if text_len_u64 - pos < rec_size { text_len_u64 } else { pos + rec_size }
+        if w.encoding == .Utf8 && end < text_len_u64 {
+            let safe_end: u64 = std.bytes.utf8_rewind_incomplete(tv, end)
+            if safe_end > pos {
+                end = safe_end
+            }
+        }
+        let chunk: [u8] = tv[pos..end]
+        let rec_payload: Vec<u8> = match w.compression {
+            .NoCompression => {
+                let copy: Vec<u8> = Vec.with_capacity_u8(chunk.len())
+                copy.push_bytes(chunk)
+                copy
+            }
+            .PalmDoc => palmdoc_compress_compat(chunk),
+            .HuffCdic => fail .InvalidPalmDocCompression { raw: 17480u16 },
+        }
+        text_recs.push(move rec_payload)
+        pos = end
+    }
+
+    let text_rec_count: u64 = text_recs.len()
+    if text_rec_count > 65_000u64 {
+        fail .InputTooLarge
+    }
+
+    // 2. Plan record layout:
+    //    [0] = Record 0 (PalmDOC + optional MOBI + optional EXTH + full_name)
+    //    [1..=text_rec_count] = text records
+    //    [1 + text_rec_count .. +images] = optional image records
+    //    [trailing] = optional FLIS, FCIS, EOF
+    let img_count: u64 = w.images.len()
+    let has_trailing: bool = !w.palmdoc_only && w.write_trailing_records
+    let first_non_book: u32 = (1u64 + text_rec_count).to_u32()
+    let first_image_idx: u32 = if img_count > 0u64 { first_non_book } else { NO_OFFSET_U32 }
+    let flis_idx: u32 = if has_trailing { (1u64 + text_rec_count + img_count).to_u32() } else { NO_OFFSET_U32 }
+    let fcis_idx: u32 = if has_trailing { flis_idx + 1u32 } else { NO_OFFSET_U32 }
+
+    let total_records: u64 = 1u64 + text_rec_count + img_count + (if has_trailing { 3u64 } else { 0u64 })
+    if total_records > 65_535u64 {
+        fail .InputTooLarge
+    }
+
+    // 3. Build Record 0.
+    let rec0: std.bytes.Bytes = std.bytes.Bytes.with_capacity(512u64)
+    // PalmDOC Header (16 bytes)
+    rec0.push_u16_be(w.compression.to_raw())
+    rec0.push_u16_be(0u16)
+    rec0.push_u32_be(text_len)
+    rec0.push_u16_be(text_rec_count.to_u16())
+    rec0.push_u16_be(w.record_size)
+    rec0.push_u16_be(0u16) // Encryption::None
+    rec0.push_u16_be(0u16)
+
+    if !w.palmdoc_only {
+        // Optional EXTH block built first so we know `full_name_offset`.
+        let has_exth: bool = !w.exth_entries.is_empty()
+        let exth_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+        if has_exth {
+            exth_buf.push_u32_be(EXTH_MAGIC)
+            exth_buf.push_u32_be(0u32) // patched below
+            exth_buf.push_u32_be(w.exth_entries.len().to_u32())
+            let ei: u64 = 0u64
+            while ei < w.exth_entries.len() {
+                let dlen: u64 = w.exth_entries[ei].data.len()
+                if dlen > 0xFFFF_FFF0u64 {
+                    fail .InputTooLarge
+                }
+                exth_buf.push_u32_be(w.exth_entries[ei].raw_type)
+                exth_buf.push_u32_be((dlen + 8u64).to_u32())
+                exth_buf.push_bytes(w.exth_entries[ei].data.view_of())
+                ei += 1u64
+            }
+            // Pad EXTH block to 4-byte boundary.
+            while (exth_buf.len() & 3u64) != 0u64 {
+                exth_buf.push_byte(0u8)
+            }
+            exth_buf.put_u32_be(4u64, exth_buf.len().to_u32())
+        }
+
+        let mobi_hdr_len: u32 = 232u32
+        let full_name_offset: u32 = (16u64 + mobi_hdr_len.to_u64() + exth_buf.len()).to_u32()
+        let full_name_len: u32 = w.title.len().to_u32()
+        let locale_raw: u32 = ((w.sub_language.to_u32()) << 8u32) | w.language.to_raw().to_u32()
+        let exth_flags: u32 = if has_exth { 0x50u32 } else { 0x10u32 }
+        let last_content: u16 = if text_rec_count > 0u64 {
+            (text_rec_count + img_count).to_u16()
+        } else {
+            0u16
+        }
+
+        // MOBI Header (232 bytes, offsets +0..+232 relative to byte 16 of Record 0).
+        rec0.push_u32_be(MOBI_MAGIC)               // +0
+        rec0.push_u32_be(mobi_hdr_len)             // +4
+        rec0.push_u32_be(w.mobi_type.to_raw())     // +8
+        rec0.push_u32_be(w.encoding.to_raw())      // +12
+        rec0.push_u32_be(w.unique_id)              // +16
+        rec0.push_u32_be(6u32)                     // +20 gen_version
+        // +24..+64: 10 index fields (ortho, inflect, names, keys, 6 extra) = 40B
+        let ix: u64 = 0u64
+        while ix < 10u64 {
+            rec0.push_u32_be(NO_OFFSET_U32)
+            ix += 1u64
+        }
+        rec0.push_u32_be(first_non_book)           // +64
+        rec0.push_u32_be(full_name_offset)         // +68
+        rec0.push_u32_be(full_name_len)            // +72
+        rec0.push_u32_be(locale_raw)               // +76
+        rec0.push_u32_be(0u32)                     // +80 input_language
+        rec0.push_u32_be(0u32)                     // +84 output_language
+        rec0.push_u32_be(6u32)                     // +88 min_version
+        rec0.push_u32_be(first_image_idx)          // +92
+        rec0.push_u32_be(0u32)                     // +96 huffman_record_offset
+        rec0.push_u32_be(0u32)                     // +100 huffman_record_count
+        rec0.push_u32_be(0u32)                     // +104 huffman_table_offset
+        rec0.push_u32_be(0u32)                     // +108 huffman_table_length
+        rec0.push_u32_be(exth_flags)               // +112
+        // +116..+148: 32 reserved zero bytes
+        let rz: u64 = 0u64
+        while rz < 32u64 {
+            rec0.push_byte(0u8)
+            rz += 1u64
+        }
+        rec0.push_u32_be(NO_OFFSET_U32)            // +148 unused_1
+        rec0.push_u32_be(NO_OFFSET_U32)            // +152 drm_offset (no DRM)
+        rec0.push_u32_be(0u32)                     // +156 drm_count
+        rec0.push_u32_be(0u32)                     // +160 drm_size
+        rec0.push_u32_be(0u32)                     // +164 drm_flags
+        // +168..+176: 8 reserved zero bytes
+        rec0.push_u64_be(0u64)
+        rec0.push_u16_be(1u16)                     // +176 first_content_record
+        rec0.push_u16_be(last_content)             // +178 last_content_record
+        rec0.push_u32_be(1u32)                     // +180 unused_3
+        rec0.push_u32_be(fcis_idx)                 // +184 fcis_record
+        rec0.push_u32_be(if has_trailing { 1u32 } else { 0u32 }) // +188 fcis_record_count
+        rec0.push_u32_be(flis_idx)                 // +192 flis_record
+        rec0.push_u32_be(if has_trailing { 1u32 } else { 0u32 }) // +196 flis_record_count
+        rec0.push_u64_be(0u64)                     // +200 unused_6
+        rec0.push_u32_be(NO_OFFSET_U32)            // +208 unused_7
+        rec0.push_u32_be(0u32)                     // +212 first_compilation_data_section_count
+        rec0.push_u32_be(NO_OFFSET_U32)            // +216 data_section_count
+        rec0.push_u32_be(NO_OFFSET_U32)            // +220 unused_8
+        rec0.push_u32_be(0u32)                     // +224 extra_record_data_flags
+        rec0.push_u32_be(NO_OFFSET_U32)            // +228 indx_record_offset
+
+        if has_exth {
+            rec0.push_bytes(exth_buf.view_of())
+        }
+
+        // Append full_name + two trailing NULs + 4-byte alignment padding.
+        rec0.push_bytes(w.title.view_of())
+        rec0.push_byte(0u8)
+        rec0.push_byte(0u8)
+        while (rec0.len() & 3u64) != 0u64 {
+            rec0.push_byte(0u8)
+        }
+    }
+
+    // 4. Collect all records into one ordered vector to compute exact PDB offsets.
+    let all_records: Vec<Vec<u8>> = Vec.with_capacity<Vec<u8>>(total_records)
+    all_records.push(rec0.into_vec())
+    let ti: u64 = 0u64
+    while ti < text_rec_count {
+        all_records.push(text_recs[ti].clone())
+        ti += 1u64
+    }
+    let ii: u64 = 0u64
+    while ii < img_count {
+        all_records.push(w.images[ii].clone())
+        ii += 1u64
+    }
+    if has_trailing {
+        all_records.push(build_flis_record())
+        all_records.push(build_fcis_record(text_len))
+        all_records.push(build_eof_record())
+    }
+
+    // 5. Compute total output size and emit 78B PalmDB header + record table + 2B gap + records.
+    let data_start: u64 = PDB_HEADER_SIZE + total_records * PDB_RECORD_INFO_SIZE + 2u64
+    let payload_total: u64 = 0u64
+    let ri: u64 = 0u64
+    while ri < total_records {
+        payload_total += all_records[ri].len()
+        ri += 1u64
+    }
+    let final_size: u64 = data_start + payload_total
+    if final_size > 0xFFFF_FFFFu64 {
+        fail .InputTooLarge
+    }
+
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(final_size)
+
+    // 32-byte NUL-padded database name
+    let name_copy_len: u64 = if w.pdb_name.len() < 31u64 { w.pdb_name.len() } else { 31u64 }
+    let ni: u64 = 0u64
+    while ni < name_copy_len {
+        out.push_byte(w.pdb_name[ni])
+        ni += 1u64
+    }
+    while ni < 32u64 {
+        out.push_byte(0u8)
+        ni += 1u64
+    }
+
+    out.push_u16_be(0u16)                                                      // attributes
+    out.push_u16_be(0u16)                                                      // version
+    out.push_u32_be(w.created_timestamp)                                       // creation_date
+    out.push_u32_be(w.modified_timestamp)                                      // modification_date
+    out.push_u32_be(0u32)                                                      // last_backup_date
+    out.push_u32_be(0u32)                                                      // modification_number
+    out.push_u32_be(0u32)                                                      // app_info_id
+    out.push_u32_be(0u32)                                                      // sort_info_id
+    out.push_u32_be(if w.palmdoc_only { PDB_TYPE_TEXT_LOWER } else { PDB_TYPE_BOOK })
+    out.push_u32_be(if w.palmdoc_only { PDB_CREATOR_READ_LOWER } else { PDB_CREATOR_MOBI })
+    out.push_u32_be(total_records.to_u32())                                    // unique_id_seed
+    out.push_u32_be(0u32)                                                      // next_record_list_id
+    out.push_u16_be(total_records.to_u16())                                    // num_records
+
+    // Record info table (8B each)
+    let cur_off: u64 = data_start
+    let wi: u64 = 0u64
+    while wi < total_records {
+        out.push_u32_be(cur_off.to_u32())
+        out.push_byte(0u8) // attributes
+        out.push_u24_be(wi.to_u32())
+        cur_off += all_records[wi].len()
+        wi += 1u64
+    }
+    // 2-byte zero gap
+    out.push_u16_be(0u16)
+
+    // Record payloads
+    let pi: u64 = 0u64
+    while pi < total_records {
+        out.push_bytes(all_records[pi].view_of())
+        pi += 1u64
+    }
+
+    out.into_vec()
+}

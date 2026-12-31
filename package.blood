@@ -1,0 +1,21 @@
+/// `mobi_ebook`: pure-Blood Amazon Kindle `.mobi` / PalmDOC `.prc` / PalmDB (PDB)
+/// binary e-book container codec (Reader + Writer + PalmDOC LZ77 + HUFF/CDIC + EXTH)
+/// over `[u8]`.
+///
+/// Implements zero-allocation (`@budget(max_heap_allocs: 0)`) PalmDB framing (`PdbView`,
+/// `RecordIter`), PalmDOC/MOBI header decoding (`MobiView`, 76 MOBI languages & locales),
+/// streaming zero-allocation EXTH extended metadata (`ExthView`, `ExthRecordIter`),
+/// trailing record data stripping (`extra_record_data_flags`), PalmDOC LZ77 codec
+/// (all 4 official token ranges, zero-alloc `palmdoc_decompress_into`, hash-chain encoder),
+/// HUFF/CDIC dictionary decompression with recursion & anti-zip-bomb limits, CP1252/UTF-8
+/// decoding, embedded image extraction, and a canonical `MobiWriter` interoperable with
+/// upstream `mobi 0.8.0`.
+///
+/// Zero capabilities (`caps: []`), zero `unsafe`, zero external dependencies, compatible
+/// with native LLVM targets, the Blood BIR VM, and freestanding `wasm32-unknown-unknown`.
+Package {
+    name: "mobi_ebook"
+    version: "0.1.0"
+    src: "."
+    caps: []
+}
