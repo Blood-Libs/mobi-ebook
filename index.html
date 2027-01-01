@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>mobi-ebook | Blood-Libs Pure Blood Library</title>
+  <meta name="description" content="mobi-ebook (v0.1.0): Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-alloc Amazon Kindle (.mobi) &amp; PalmDOC (.prc/PDB) e-book codec: PalmDOC LZ77, HUFF">
+  <link rel="canonical" href="https://blood-libs.github.io/mobi-ebook/">
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Blood-Libs">
+  <meta property="og:title" content="mobi-ebook | Blood-Libs Pure Blood Library">
+  <meta property="og:description" content="mobi-ebook (v0.1.0): Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-alloc Amazon Kindle (.mobi) &amp; PalmDOC (.prc/PDB) e-book codec: PalmDOC LZ77, HUFF">
+  <meta property="og:url" content="https://blood-libs.github.io/mobi-ebook/">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="mobi-ebook | Blood-Libs Pure Blood Library">
+  <meta name="twitter:description" content="mobi-ebook (v0.1.0): Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-alloc Amazon Kindle (.mobi) &amp; PalmDOC (.prc/PDB) e-book codec: PalmDOC LZ77, HUFF">
+  <script>(function(){try{var t=localStorage.getItem("blood-libs-theme");if(!t){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";}document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+  <link rel="stylesheet" href="./style.css">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareSourceCode", "name": "mobi-ebook", "description": "Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-alloc Amazon Kindle (.mobi) & PalmDOC (.prc/PDB) e-book codec: PalmDOC LZ77, HUFF/CDIC, EXTH metadata, CP1252/UTF-8, trailing strip & MobiWriter", "version": "v0.1.0", "programmingLanguage": "Blood", "codeRepository": "https://github.com/Blood-Libs/mobi-ebook", "url": "https://blood-libs.github.io/mobi-ebook/", "license": "https://opensource.org/licenses/MIT", "keywords": ["blood", "blood-lang", "ebook", "kindle", "lz77", "mobi", "palmdoc", "wasm32", "zero-alloc", "zero-unsafe"], "dateModified": "2026-12-31"}</script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div id="live-status" class="sr-only" aria-live="polite"></div>
+  <header class="site-header">
+    <div class="container header-inner">
+      <div class="brand-group">
+        <a class="brand" href="../"><svg class="brand-mark" viewBox="0 0 32 32" width="22" height="22" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#161513"/><path d="M16 5.5 L24.5 17.5 A8.8 8.8 0 1 1 7.5 17.5 Z" fill="#9E1B24"/><path d="M16 5.5 L24.5 17.5 A8.8 8.8 0 0 1 16 26.3 Z" fill="#C9333E"/><path d="M16 11 L20 17.2 A4.2 4.2 0 0 1 16 21.8 Z" fill="#F7F6F3" fill-opacity="0.22"/></svg><span>Blood-Libs</span></a>
+        <span class="crumb-sep" aria-hidden="true">/</span><span class="crumb-current">mobi-ebook</span>
+      </div>
+      <nav class="site-nav" id="site-nav" aria-label="Primary">
+        <a href="#install">Install</a><a href="#benchmarks">Benchmarks</a><a href="#documentation">Docs</a><a href="#api">API</a><a href="#changelog">Changelog</a><a href="https://github.com/Blood-Libs/mobi-ebook" rel="noopener">GitHub</a>
+      </nav>
+      <div class="header-actions">
+        <button type="button" class="icon-btn" id="theme-toggle" aria-label="Switch to dark theme">
+          <span class="theme-label">Dark</span>
+        </button>
+        <button type="button" class="icon-btn menu-toggle" id="menu-toggle" aria-expanded="false" aria-controls="site-nav" aria-label="Toggle navigation menu">
+          Menu
+        </button>
+      </div>
+    </div>
+  </header>
+  <main id="main">
+    
+    <section class="masthead">
+      <div class="container">
+        <h1>mobi-ebook</h1>
+        <p class="masthead-sub">Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-alloc Amazon Kindle (.mobi) &amp; PalmDOC (.prc/PDB) e-book codec: PalmDOC LZ77, HUFF/CDIC, EXTH metadata, CP1252/UTF-8, trailing strip &amp; MobiWriter</p>
+        <div class="meta-line"><span>Version <strong class="mono">v0.1.0</strong></span><span>License <strong>MIT</strong></span><span>Purity <strong class="mono">caps: []</strong>, 0 unsafe</span><span>Target <strong class="mono">wasm32-unknown-unknown</strong></span><span>Tests <strong class="tnum">33/33 native passed</strong> (1.21s)</span><span>Upstream <strong>mobi 0.8.0</strong></span></div>
+        <div class="cta-row">
+          <a class="btn-primary" href="https://github.com/Blood-Libs/mobi-ebook" rel="noopener">View source on GitHub</a>
+          <a class="btn-quiet" href="https://github.com/Blood-Libs/mobi-ebook/releases/tag/v0.1.0" rel="noopener">Release v0.1.0</a>
+          <a class="btn-quiet" href="../benchmarks/">All benchmarks</a>
+        </div>
+      </div>
+    </section>
+
+    <div class="container">
+      <section class="section" id="install">
+        <h2>Install</h2>
+        <p class="section-lead">Requires Blood <span class="mono">v0.0.26</span>. Core library declares <span class="mono">caps: []</span> and uses zero <span class="mono">unsafe</span> blocks.</p>
+        <div class="install-grid">
+          <div class="copy-block">
+            <div class="copy-head">
+              <span class="mono">CLI (blood pkg add)</span>
+              <button type="button" class="copy-btn" data-copy="install-cmd" aria-label="Copy install command">Copy</button>
+            </div>
+            <pre><code id="install-cmd"><span class="tok-kw">blood</span> <span class="tok-kw">pkg</span> <span class="tok-kw">add</span> github:Blood-Libs/mobi-ebook@v0.1.0 --name mobi_ebook</code></pre>
+          </div>
+          <div class="copy-block">
+            <div class="copy-head">
+              <span class="mono">package.blood</span>
+              <button type="button" class="copy-btn" data-copy="pkg-blood-snip" aria-label="Copy package.blood snippet">Copy</button>
+            </div>
+            <pre><code id="pkg-blood-snip"><span class="tok-kw">Package</span> {
+    name: <span class="tok-str">&quot;my_app&quot;</span>
+    src: <span class="tok-str">&quot;.&quot;</span>
+    deps: [<span class="tok-kw">Dep</span> { name: <span class="tok-str">&quot;mobi_ebook&quot;</span>, caps: [] }]
+    caps: []
+}</code></pre>
+          </div>
+        </div>
+      </section>
+
+      
+        <section class="section" id="benchmarks">
+          <h2>Benchmarks vs Rust 1.101</h2>
+          <p class="section-lead">Measured on AMD Ryzen 9 9950X3D (Ubuntu 24.04, Blood v0.0.26, rustc 1.101.0) with deterministic fixtures and exact FNV-1a parity checksums. Full suite in <a href="../benchmarks/">Blood-Libs Benchmarks</a>.</p>
+          <div class="bench-grid">
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">Native x86_64 latency</span>
+                <span class="bench-verdict is-blood">Blood 1.44x faster</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:69.3%"></div></div><span class="bar-val">0.621 ms</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">0.895 ms</span></div>
+              <p class="bench-note">51 iters per sample, 15 ABBA rounds, lower is faster.</p>
+            </div>
+            
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">WASM32 freestanding (Node v22 V8)</span>
+                <span class="bench-verdict is-blood">Blood 1.45x faster</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:68.8%"></div></div><span class="bar-val">0.732 ms</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">1.063 ms</span></div>
+              <p class="bench-note">34 iters per sample, 0 host imports, lower is faster.</p>
+            </div>
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">Native ELF binary size</span>
+                <span class="bench-verdict is-blood">-55% vs Rust</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:45.4%"></div></div><span class="bar-val">160.8 KiB</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">354.2 KiB</span></div>
+              <p class="bench-note">WASM Oz gzip: <strong>11.9 KiB</strong> vs Rust 32.5 KiB (-63%)</p>
+            </div>
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">Native peak RSS</span>
+                <span class="bench-verdict is-blood">-40% vs Rust</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:59.6%"></div></div><span class="bar-val">1904 KiB</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">3196 KiB</span></div>
+              <p class="bench-note">Measured with default overflow traps enabled in Blood.</p>
+            </div>
+          </div>
+          
+          <div class="verify-box">
+            <div><span class="verify-label">Fixture size</span><span class="verify-val">216227 bytes</span></div>
+            <div><span class="verify-label">FNV-1a parity checksum</span><span class="verify-val">698435562524508447</span></div>
+            <div><span class="verify-label">5x liveness scaling</span><span class="verify-val">Blood 4.97x / Rust 4.97x</span></div>
+            <div style="grid-column: 1 / -1;"><span class="verify-label">Fixture SHA-256</span><span class="verify-val">e2b946fec5212c1830909a3a893edf58a63d5ba6abea7ec00af5b58dbbf68c60</span></div>
+          </div>
+          <div class="caveat-box"><strong>Methodology note</strong><p><strong>Blood is 1.44× faster natively</strong> (<code>0.621 ms</code> vs <code>0.895 ms</code>) and <strong>Blood is 1.45× faster in WASM32</strong> (-63% <code>Oz</code> gz), with <code>0 unsafe</code>, <code>caps: []</code>, -55% native ELF, and -40% Peak RSS.</p></div>
+        </section>
+
+      <section class="section" id="documentation">
+        <h2>Documentation</h2>
+        <div class="prose"><p>Pure-Blood (<code>v0.0.26</code>) Amazon Kindle <strong><code>.mobi</code></strong>, PalmDOC <strong><code>.prc</code></strong>, and <strong>PalmDB (PDB)</strong> binary e-book container codec (Reader, Writer, PalmDOC LZ77, HUFF/CDIC, and EXTH metadata) over <code>[u8]</code>.</p>
+<ul><li><strong>Zero capabilities (<code>caps: []</code>)</strong> — zero I/O, zero <code>unsafe</code>, zero <code>extern service</code>, zero external dependencies.</li><li><strong>Portable everywhere</strong> — runs identically on native LLVM targets, the Blood BIR VM, and freestanding <code>wasm32-unknown-unknown</code> (<strong>0 host imports</strong>).</li><li><strong>Zero-allocation hot path</strong> — proven by <code>@budget(max_heap_allocs: 0)</code> for <code>PdbView</code> + <code>RecordIter</code>, <code>MobiView</code> metadata parsing, <code>ExthView</code> + <code>ExthRecordIter</code>, <code>strip_trailing_data</code>, and <code>palmdoc_decompress_into</code> / <code>decompress_text_record_into</code> over a reusable scratch buffer.</li><li><strong>Interoperable <code>.mobi</code> Writer</strong> — <code>MobiWriter</code> produces canonical <code>.mobi</code> and <code>.prc</code> containers readable by Kindle software, Calibre, and upstream <code>mobi 0.8.0</code>.</li></ul>
+<h2 id="doc-feature-parity-matrix-vs-mobi-080">Feature &amp; Parity Matrix vs <code>mobi 0.8.0</code><a class="heading-anchor" href="#doc-feature-parity-matrix-vs-mobi-080" aria-label="Link to section">#</a></h2>
+<div class="table-wrap"><table><thead><tr><th>Feature</th><th><code>mobi_ebook</code> (Blood <code>v0.1.0</code>)</th><th><code>mobi</code> (Rust <code>0.8.0</code>)</th><th>Notes</th></tr></thead><tbody><tr><td>PalmDB (78B header + record table)</td><td>Full zero-alloc <code>PdbView</code> + <code>RecordIter</code></td><td>Owned <code>Vec</code> + <code>Header</code></td><td>Also accepts classic <code>&quot;TEXt&quot;</code>/<code>&quot;REAd&quot;</code></td></tr><tr><td>Topaz (<code>TPZ</code>) &amp; KFX (<code>\xEADRMION\xEE</code>) detection</td><td>Yes</td><td>Yes</td><td>Explicit <code>TopazFormat</code> / <code>KfxFormat</code> errors</td></tr><tr><td>PalmDOC header (16B)</td><td>Full (<code>NoCompression</code>, <code>PalmDoc</code>, <code>HuffCdic</code>)</td><td>Full</td><td>Also supports plain <code>.prc</code> without <code>&quot;MOBI&quot;</code></td></tr><tr><td>MOBI header (<code>&quot;MOBI&quot;</code>) + 76 languages &amp; locales</td><td>Full (v2 <code>&gt;=96B</code> through v6/v8 <code>&gt;=232B</code>)</td><td>Fixed <code>&gt;=232B</code></td><td>Includes <code>iso_code()</code> + <code>sub_language_region()</code></td></tr><tr><td>EXTH extended metadata (<code>&quot;EXTH&quot;</code>)</td><td>Zero-alloc <code>ExthView</code> + <code>ExthRecordIter</code> (48 types)</td><td>Owned <code>IndexMap</code></td><td>Preserves wire order with 0 heap allocs</td></tr><tr><td>Trailing record data (<code>extra_record_data_flags</code>)</td><td>Full (multibyte overlap + backward varints)</td><td>Not stripped</td><td>Exact MobileRead / Calibre semantics</td></tr><tr><td>PalmDOC LZ77 decompression</td><td>Full (all 4 ranges + overlap RLE + <code>SpareWriter</code>)</td><td>Partial (no overlap RLE)</td><td><code>@budget(max_heap_allocs: 0)</code> proven</td></tr><tr><td>PalmDOC LZ77 compression</td><td>Hash-chain encoder (<code>palmdoc_compress</code> + <code>compat</code>)</td><td>Not implemented</td><td>UTF-8 boundary-safe splitting in <code>MobiWriter</code></td></tr><tr><td>HUFF/CDIC decompression (<code>17480</code>)</td><td>Full + cycle/depth/output guards + short-buffer safe</td><td>Basic (debug prints)</td><td>Safe <code>u64</code> bit window (<code>0..N</code> bytes)</td></tr><tr><td>CP1252 &amp; UTF-8 text decoding</td><td>Strict + lossy WHATWG CP1252 &amp; UTF-8</td><td>Strict + lossy (<code>encoding</code>)</td><td>Zero external dependencies</td></tr><tr><td>Embedded images &amp; cover/thumb resolution</td><td><code>image_count</code>, zero-copy <code>image_record_bytes</code>, <code>extract_images</code></td><td><code>image_records()</code></td><td>Resolves <code>CoverOffset</code>/<code>ThumbOffset</code></td></tr><tr><td>Canonical <code>.mobi</code> / <code>.prc</code> Writer</td><td>Full <code>MobiWriter</code> (headers, EXTH, LZ77, images, <code>FLIS</code>/<code>FCIS</code>/<code>EOF</code>)</td><td>Internal <code>#[allow(dead_code)]</code> stub</td><td>Verified round-trip + <code>mobi 0.8.0</code> compatible</td></tr></tbody></table></div>
+<h2 id="doc-quick-start">Quick Start<a class="heading-anchor" href="#doc-quick-start" aria-label="Link to section">#</a></h2>
+<div class="copy-block"><div class="copy-head"><span class="mono">blood</span><button type="button" class="copy-btn" data-copy="doc-code-1" aria-label="Copy blood snippet">Copy</button></div><pre><code id="doc-code-1">namespace example
+
+<span class="tok-kw">pub</span> <span class="tok-kw">fn</span> create_and_read() -&gt; <span class="tok-type">str</span> <span class="tok-kw">fails</span> { mobi_ebook.MobiError } {
+    <span class="tok-kw">let</span> w: mobi_ebook.MobiWriter = mobi_ebook.MobiWriter.new(<span class="tok-str">&quot;Pure Blood E-Book&quot;</span>)
+    w.set_author(<span class="tok-str">&quot;Leonardo Alonso&quot;</span>)
+    w.set_publisher(<span class="tok-str">&quot;Blood-Libs&quot;</span>)
+    w.set_isbn(<span class="tok-str">&quot;978-0-00-000216-0&quot;</span>)
+    w.set_compression(.PalmDoc)
+    w.append_text(<span class="tok-str">&quot;&lt;html&gt;&lt;body&gt;&lt;h1&gt;Chapter 1&lt;/h1&gt;&lt;p&gt;Hello from MOBI!&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;&quot;</span>)
+
+    <span class="tok-kw">let</span> mobi_bytes: <span class="tok-type">Vec</span>&lt;<span class="tok-type">u8</span>&gt; = w.finish()?
+    <span class="tok-kw">let</span> view: mobi_ebook.MobiView = mobi_ebook.MobiView.parse(mobi_bytes.view_of())?
+    view.extract_text()?
+}
+
+<span class="tok-com">/// Zero-allocation streaming scan over metadata, EXTH, and PalmDOC LZ77 records.</span>
+@budget(max_heap_allocs: <span class="tok-num">0</span>)
+<span class="tok-kw">pub</span> <span class="tok-kw">fn</span> scan_zero_alloc(data: [<span class="tok-type">u8</span>], <span class="tok-kw">mut</span> scratch: <span class="tok-type">Vec</span>&lt;<span class="tok-type">u8</span>&gt;) -&gt; <span class="tok-type">u64</span> <span class="tok-kw">fails</span> { mobi_ebook.MobiError } {
+    <span class="tok-kw">let</span> view: mobi_ebook.MobiView = mobi_ebook.MobiView.parse(data)?
+    <span class="tok-kw">let</span> total: <span class="tok-type">u64</span> = view.title_bytes().len()
+    <span class="tok-kw">let</span> eit: mobi_ebook.ExthRecordIter = view.exth_records()
+    <span class="tok-kw">loop</span> {
+        <span class="tok-kw">let</span> .Some(rec) = eit.next() <span class="tok-kw">else</span> { <span class="tok-kw">break</span> }
+        total += rec.data.len()
+    }
+    <span class="tok-kw">let</span> i: <span class="tok-type">u32</span> = <span class="tok-num">0u32</span>
+    <span class="tok-kw">while</span> i &lt; view.text_record_count() {
+        scratch.clear()
+        total += view.decompress_text_record_into(i, <span class="tok-kw">mut</span> scratch, <span class="tok-num">8192u64</span>)?
+        i += <span class="tok-num">1u32</span>
+    }
+    total
+}</code></pre></div>
+<h2 id="doc-public-api-overview">Public API Overview<a class="heading-anchor" href="#doc-public-api-overview" aria-label="Link to section">#</a></h2>
+<ul><li><strong>PalmDB (<code>pdb.blood</code>):</strong> <code>PdbHeader</code>, <code>RecordInfo</code>, <code>RecordSlice</code>, <code>PdbView</code> (<code>parse</code>, <code>parse_ebook</code>, <code>name</code>, <code>name_raw</code>, <code>record_count</code>, <code>record_info</code>, <code>record_bytes</code>, <code>records</code>, <code>records_range</code>), <code>RecordIter</code>.</li><li><strong>Headers &amp; Enums (<code>mobi.blood</code>, <code>exth.blood</code>):</strong> <code>Compression</code>, <code>Encryption</code>, <code>MobiType</code>, <code>TextEncoding</code>, <code>Language</code>, <code>sub_language_region</code>, <code>PalmDocHeader</code>, <code>MobiHeader</code>, <code>ExthRecordType</code>, <code>ExthRecord</code>, <code>ExthView</code>, <code>ExthRecordIter</code>.</li><li><strong>Compression &amp; Decoding (<code>compress.blood</code>):</strong> <code>strip_trailing_data</code>, <code>palmdoc_decompress_into</code>, <code>palmdoc_decompress</code>, <code>palmdoc_compress_into</code>, <code>palmdoc_compress</code>, <code>palmdoc_compress_compat_into</code>, <code>palmdoc_compress_compat</code>, <code>HuffCdicDecoder</code>, <code>decode_cp1252_into</code>, <code>decode_cp1252_lossy_into</code>, <code>decode_utf8_lossy_into</code>, <code>decode_text_bytes</code>, <code>decode_text_bytes_lossy</code>.</li><li><strong>Reader (<code>reader.blood</code>):</strong> <code>MobiView</code> (<code>parse</code>, <code>parse_with_limits</code>, <code>pdb_name</code>, <code>full_name</code>, <code>exth</code>, <code>exth_records</code>, <code>exth_first</code>, <code>exth_u32_be</code>, <code>title_bytes</code>, <code>author_bytes</code>, <code>publisher_bytes</code>, <code>description_bytes</code>, <code>isbn_bytes</code>, <code>publish_date_bytes</code>, <code>contributor_bytes</code>, <code>rights_bytes</code>, <code>asin_bytes</code>, <code>exth_language_bytes</code>, <code>text_record_start</code>, <code>text_record_count</code>, <code>text_records</code>, <code>raw_text_record</code>, <code>decompress_text_record_into</code>, <code>huff_decoder</code>, <code>extract_raw_text_into</code>, <code>extract_raw_text</code>, <code>extract_text</code>, <code>extract_text_lossy</code>, <code>cover_record_index</code>, <code>thumb_record_index</code>, <code>image_count</code>, <code>image_record_bytes</code>, <code>extract_images</code>), <code>is_image_record</code>.</li><li><strong>Writer (<code>writer.blood</code>):</strong> <code>MobiWriter</code> (<code>new</code>, <code>set_pdb_name</code>, <code>set_compression</code>, <code>set_encoding</code>, <code>set_mobi_type</code>, <code>set_language</code>, <code>set_record_size</code>, <code>set_timestamps</code>, <code>set_unique_id</code>, <code>set_write_trailing_records</code>, <code>set_palmdoc_only</code>, <code>add_exth</code>, <code>add_exth_str</code>, <code>add_exth_u32</code>, <code>set_author</code>, <code>set_publisher</code>, <code>set_description</code>, <code>set_isbn</code>, <code>set_subject</code>, <code>set_publish_date</code>, <code>set_rights</code>, <code>set_language_tag</code>, <code>set_updated_title</code>, <code>append_text</code>, <code>append_text_bytes</code>, <code>add_image</code>, <code>finish</code>).</li></ul>
+<h2 id="doc-known-limitations">Known Limitations<a class="heading-anchor" href="#doc-known-limitations" aria-label="Link to section">#</a></h2>
+<ul><li>DRM-encrypted MOBI payloads (<code>Encryption.OldMobipocket</code> / <code>Encryption.Mobipocket</code>) are detected and rejected with <code>MobiError.EncryptedContent</code> (no DRM key decryption).</li><li><code>MobiWriter</code> writes <code>NoCompression</code> and <code>PalmDoc</code> LZ77 streams; HUFF/CDIC is decode-only.</li><li>KF8/AZW3 secondary <code>FDST</code>/<code>INDX</code> skeleton tables beyond the primary MOBI container are not parsed in v0.1.0.</li></ul>
+<h2 id="doc-verification">Verification<a class="heading-anchor" href="#doc-verification" aria-label="Link to section">#</a></h2>
+<div class="copy-block"><div class="copy-head"><span class="mono">bash</span><button type="button" class="copy-btn" data-copy="doc-code-2" aria-label="Copy bash snippet">Copy</button></div><pre><code id="doc-code-2"><span class="tok-kw">blood</span> <span class="tok-kw">check</span>
+<span class="tok-kw">blood</span> <span class="tok-kw">lint</span>
+<span class="tok-kw">blood</span> <span class="tok-kw">test</span> --engine vm
+<span class="tok-kw">blood</span> <span class="tok-kw">test</span> --engine native</code></pre></div>
+<h2 id="doc-benchmarks-blood-v0026-pkg-v010-vs-rust-1101">Benchmarks (Blood <code>v0.0.26</code> / pkg <code>v0.1.0</code> vs Rust <code>1.101</code>)<a class="heading-anchor" href="#doc-benchmarks-blood-v0026-pkg-v010-vs-rust-1101" aria-label="Link to section">#</a></h2>
+<p>Measured on Linux x86_64 (AMD Ryzen 9 9950X3D, Ubuntu 24.04 Docker, Clang 18.1.3, LLD/<code>wasm-ld</code> 18.1.3, <code>rustc 1.101.0</code>, Node.js v22.24.0 V8, <code>wasm-opt</code> 108, <code>gzip -9 -n</code>) against <code>mobi</code> 0.8.0 using identical fixtures, identical FNV-1a 64-bit output checksums (<code>698435562524508447</code>), ABBA interleaving, and <code>5×</code> liveness gates. Full harness and all 220 libraries: <a href="../benchmarks/"><code>Blood-Libs/benchmarks</code></a>.</p>
+<p><strong>Workload:</strong> 216-mobi-ebook Benchmark Workload (Amazon Kindle <code>.mobi</code> / PalmDB + PalmDOC LZ77 + EXTH)</p>
+<div class="table-wrap"><table><thead><tr><th>Metric</th><th class="num">Blood <code>v0.0.26</code> (<code>0 unsafe</code>)</th><th class="num">Rust <code>1.101</code> (<code>lto=fat</code>)</th><th>Comparison</th></tr></thead><tbody><tr><td><strong>Native x86_64 speed</strong> (median, 15 ABBA)</td><td class="num">0.621 ms/call</td><td class="num">0.895 ms/call</td><td><strong>Blood 1.44× faster</strong></td></tr><tr><td><strong>Native Peak RSS</strong> (<code>/usr/bin/time -v</code>)</td><td class="num">1904 KiB</td><td class="num">3196 KiB</td><td>-40%</td></tr><tr><td><strong>Native ELF binary</strong> (stripped release)</td><td class="num">160.8 KiB</td><td class="num">354.2 KiB</td><td>-55%</td></tr><tr><td><strong>Release build time</strong> (cold)</td><td class="num">2.4s</td><td class="num">7.3s</td><td>3.0× faster Blood build</td></tr><tr><td><strong>WASM32 speed</strong> (Node V8, 0 host imports)</td><td class="num">0.732 ms/call</td><td class="num">1.063 ms/call</td><td><strong>Blood 1.45× faster</strong></td></tr><tr><td><strong>WASM32 <code>speed</code> size</strong> (raw / <code>gzip -9 -n</code>)</td><td class="num">29.4 KiB / <strong>12.1 KiB</strong></td><td class="num">92.8 KiB / 34.9 KiB</td><td>-65% gzip</td></tr><tr><td><strong>WASM32 <code>size + wasm-opt -Oz</code></strong> (raw / gz)</td><td class="num">24.7 KiB / <strong>11.9 KiB</strong></td><td class="num">74.8 KiB / 32.5 KiB</td><td>-63% gzip</td></tr><tr><td><strong>Native LLVM test suite</strong> (<code>--engine native</code>)</td><td class="num"><code>ok listed=0 picked=33 executed=33 passed=33 failed=0 skipped=0 refused=0</code> (1.21s)</td><td class="num">—</td><td>0 failed, 0 refused</td></tr></tbody></table></div>
+<blockquote><p><strong>Honest note:</strong> <strong>Blood is 1.44× faster natively</strong> (<code>0.621 ms</code> vs <code>0.895 ms</code>) and <strong>Blood is 1.45× faster in WASM32</strong> (-63% <code>Oz</code> gz), with <code>0 unsafe</code>, <code>caps: []</code>, -55% native ELF, and -40% Peak RSS.</p></blockquote>
+<h2 id="doc-license">License<a class="heading-anchor" href="#doc-license" aria-label="Link to section">#</a></h2>
+<p>MIT — see <a href="https://github.com/Blood-Libs/mobi-ebook/blob/main/LICENSE" rel="noopener">LICENSE</a> and <a href="https://github.com/Blood-Libs/mobi-ebook/blob/main/NOTICE.md" rel="noopener">NOTICE.md</a>.</p></div>
+      </section>
+
+      
+    <section class="section" id="api">
+      <h2>API &amp; Modules</h2>
+      <p class="section-lead">10 Blood files, 4,784 LOC, 16 public functions, and 44 public types/constants extracted directly from <span class="mono">main</span>.</p>
+      
+      <div class="toolbar">
+        <div class="field field-search">
+          <label for="mod-search">Filter modules and symbols</label>
+          <input id="mod-search" class="input" type="search" placeholder="Search file path, pub fn, struct, enum..." autocomplete="off">
+        </div>
+      </div>
+      <div class="results-bar">
+        <span id="mod-count">Showing 9 of 9 files</span>
+      </div>
+      <div class="module-list" id="mod-list">
+        <details class="module-row" data-search="compress.blood pub fn strip_trailing_data(record: [u8], extra_flags: u32) -&gt; [u8] fails pub fn palmdoc_decompress_into( src: [u8], mut dst: vec&lt;u8&gt;, max_output_bytes: u64, ) -&gt; u64 fails pub fn palmdoc_decompress(src: [u8], max_output_bytes: u64) -&gt; vec&lt;u8&gt; fails pub fn palmdoc_compress_into(src: [u8], mut dst: vec&lt;u8&gt;) -&gt; u64 pub fn palmdoc_compress_compat_into(src: [u8], mut dst: vec&lt;u8&gt;) -&gt; u64 pub fn palmdoc_compress(src: [u8]) -&gt; vec&lt;u8&gt; pub fn palmdoc_compress_compat(src: [u8]) -&gt; vec&lt;u8&gt; pub fn decode_cp1252_into(src: [u8], mut dst: vec&lt;u8&gt;, strict: bool) -&gt; u64 fails pub fn decode_utf8_lossy_into(src: [u8], mut dst: vec&lt;u8&gt;) -&gt; u64 pub fn decode_text_bytes(raw: [u8], encoding: textencoding) -&gt; str fails pub fn decode_cp1252_lossy_into(src: [u8], mut dst: vec&lt;u8&gt;) -&gt; u64 pub fn decode_text_bytes_lossy(raw: [u8], encoding: textencoding) -&gt; str pub struct huffcdicdecoder"><summary><span class="mod-file">compress.blood</span><span class="mod-meta mod-hide-sm">771 LOC</span><span class="mod-meta mod-hide-sm">1 types</span><span class="mod-meta">12 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> HuffCdicDecoder</li></ul><p class="mod-group-label">Public functions</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> strip_trailing_data(record: [<span class="tok-type">u8</span>], extra_flags: <span class="tok-type">u32</span>) -&gt; [<span class="tok-type">u8</span>] <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> palmdoc_decompress_into( src: [<span class="tok-type">u8</span>], <span class="tok-kw">mut</span> dst: <span class="tok-type">Vec</span>&lt;<span class="tok-type">u8</span>&gt;, max_output_bytes: <span class="tok-type">u64</span>, ) -&gt; <span class="tok-type">u64</span> <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> palmdoc_decompress(src: [<span class="tok-type">u8</span>], max_output_bytes: <span class="tok-type">u64</span>) -&gt; <span class="tok-type">Vec</span>&lt;<span class="tok-type">u8</span>&gt; <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> palmdoc_compress_into(src: [<span class="tok-type">u8</span>], <span class="tok-kw">mut</span> dst: <span class="tok-type">Vec</span>&lt;<span class="tok-type">u8</span>&gt;) -&gt; <span class="tok-type">u64</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> palmdoc_compress_compat_into(src: [<span class="tok-type">u8</span>], <span class="tok-kw">mut</span> dst: <span class="tok-type">Vec</span>&lt;<span class="tok-type">u8</span>&gt;) -&gt; <span class="tok-type">u64</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> palmdoc_compress(src: [<span class="tok-type">u8</span>]) -&gt; <span class="tok-type">Vec</span>&lt;<span class="tok-type">u8</span>&gt;</li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> palmdoc_compress_compat(src: [<span class="tok-type">u8</span>]) -&gt; <span class="tok-type">Vec</span>&lt;<span class="tok-type">u8</span>&gt;</li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> decode_cp1252_into(src: [<span class="tok-type">u8</span>], <span class="tok-kw">mut</span> dst: <span class="tok-type">Vec</span>&lt;<span class="tok-type">u8</span>&gt;, strict: <span class="tok-type">bool</span>) -&gt; <span class="tok-type">u64</span> <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> decode_utf8_lossy_into(src: [<span class="tok-type">u8</span>], <span class="tok-kw">mut</span> dst: <span class="tok-type">Vec</span>&lt;<span class="tok-type">u8</span>&gt;) -&gt; <span class="tok-type">u64</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> decode_text_bytes(raw: [<span class="tok-type">u8</span>], encoding: TextEncoding) -&gt; <span class="tok-type">str</span> <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> decode_cp1252_lossy_into(src: [<span class="tok-type">u8</span>], <span class="tok-kw">mut</span> dst: <span class="tok-type">Vec</span>&lt;<span class="tok-type">u8</span>&gt;) -&gt; <span class="tok-type">u64</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> decode_text_bytes_lossy(raw: [<span class="tok-type">u8</span>], encoding: TextEncoding) -&gt; <span class="tok-type">str</span></li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/mobi-ebook/blob/main/compress.blood" rel="noopener">View compress.blood on GitHub</a></p></div></details><details class="module-row" data-search="error.blood  pub const pdb_header_size pub const pdb_record_info_size pub const palmdoc_header_size pub const default_record_size pub const pdb_type_book pub const pdb_type_text_lower pub const pdb_type_text_upper pub const pdb_creator_mobi pub const pdb_creator_read_lower pub const pdb_creator_read_upper pub const mobi_magic pub const exth_magic pub const huff_magic pub const cdic_magic pub const flis_magic pub const fcis_magic pub const no_offset_u32 pub const exth_flag_present pub const default_max_text_bytes pub const default_max_record_output_bytes pub const default_max_exth_records pub const default_max_huff_depth pub const default_max_huff_dict_entries pub struct mobilimits pub enum mobierror"><summary><span class="mod-file">error.blood</span><span class="mod-meta mod-hide-sm">163 LOC</span><span class="mod-meta mod-hide-sm">25 types</span><span class="mod-meta">0 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> PDB_HEADER_SIZE</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> PDB_RECORD_INFO_SIZE</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> PALMDOC_HEADER_SIZE</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> DEFAULT_RECORD_SIZE</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> PDB_TYPE_BOOK</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> PDB_TYPE_TEXT_LOWER</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> PDB_TYPE_TEXT_UPPER</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> PDB_CREATOR_MOBI</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> PDB_CREATOR_READ_LOWER</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> PDB_CREATOR_READ_UPPER</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> MOBI_MAGIC</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> EXTH_MAGIC</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> HUFF_MAGIC</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> CDIC_MAGIC</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> FLIS_MAGIC</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> FCIS_MAGIC</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> NO_OFFSET_U32</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> EXTH_FLAG_PRESENT</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> DEFAULT_MAX_TEXT_BYTES</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> DEFAULT_MAX_RECORD_OUTPUT_BYTES</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> DEFAULT_MAX_EXTH_RECORDS</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> DEFAULT_MAX_HUFF_DEPTH</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> DEFAULT_MAX_HUFF_DICT_ENTRIES</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> MobiLimits</li><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> MobiError</li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/mobi-ebook/blob/main/error.blood" rel="noopener">View error.blood on GitHub</a></p></div></details><details class="module-row" data-search="exth.blood  pub enum exthrecordtype pub struct exthrecord pub struct exthview pub struct exthrecorditer"><summary><span class="mod-file">exth.blood</span><span class="mod-meta mod-hide-sm">372 LOC</span><span class="mod-meta mod-hide-sm">4 types</span><span class="mod-meta">0 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> ExthRecordType</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> ExthRecord</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> ExthView</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> ExthRecordIter</li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/mobi-ebook/blob/main/exth.blood" rel="noopener">View exth.blood on GitHub</a></p></div></details><details class="module-row" data-search="mobi.blood pub fn sub_language_region(lang: language, sub: u8) -&gt; str pub enum compression pub enum encryption pub enum mobitype pub enum textencoding pub enum language pub struct palmdocheader pub struct mobiheader"><summary><span class="mod-file">mobi.blood</span><span class="mod-meta mod-hide-sm">761 LOC</span><span class="mod-meta mod-hide-sm">7 types</span><span class="mod-meta">1 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> Compression</li><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> Encryption</li><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> MobiType</li><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> TextEncoding</li><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> Language</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> PalmDocHeader</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> MobiHeader</li></ul><p class="mod-group-label">Public functions</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> sub_language_region(lang: Language, sub: <span class="tok-type">u8</span>) -&gt; <span class="tok-type">str</span></li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/mobi-ebook/blob/main/mobi.blood" rel="noopener">View mobi.blood on GitHub</a></p></div></details><details class="module-row" data-search="pdb.blood pub fn is_ebook_pdb_type(type_id: u32) -&gt; bool pub fn is_ebook_pdb_creator(creator_id: u32) -&gt; bool pub struct pdbheader pub struct recordinfo pub struct recordslice pub struct pdbview pub struct recorditer"><summary><span class="mod-file">pdb.blood</span><span class="mod-meta mod-hide-sm">280 LOC</span><span class="mod-meta mod-hide-sm">5 types</span><span class="mod-meta">2 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> PdbHeader</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> RecordInfo</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> RecordSlice</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> PdbView</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> RecordIter</li></ul><p class="mod-group-label">Public functions</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> is_ebook_pdb_type(type_id: <span class="tok-type">u32</span>) -&gt; <span class="tok-type">bool</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> is_ebook_pdb_creator(creator_id: <span class="tok-type">u32</span>) -&gt; <span class="tok-type">bool</span></li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/mobi-ebook/blob/main/pdb.blood" rel="noopener">View pdb.blood on GitHub</a></p></div></details><details class="module-row" data-search="reader.blood pub fn is_image_record(rec: [u8]) -&gt; bool pub struct mobiview"><summary><span class="mod-file">reader.blood</span><span class="mod-meta mod-hide-sm">559 LOC</span><span class="mod-meta mod-hide-sm">1 types</span><span class="mod-meta">1 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> MobiView</li></ul><p class="mod-group-label">Public functions</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> is_image_record(rec: [<span class="tok-type">u8</span>]) -&gt; <span class="tok-type">bool</span></li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/mobi-ebook/blob/main/reader.blood" rel="noopener">View reader.blood on GitHub</a></p></div></details><details class="module-row" data-search="writer.blood  pub struct mobiwriter"><summary><span class="mod-file">writer.blood</span><span class="mod-meta mod-hide-sm">476 LOC</span><span class="mod-meta mod-hide-sm">1 types</span><span class="mod-meta">0 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> MobiWriter</li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/mobi-ebook/blob/main/writer.blood" rel="noopener">View writer.blood on GitHub</a></p></div></details><details class="module-row" data-search="mobi_tests.blood test suite"><summary><span class="mod-file">mobi_tests.blood</span><span class="mod-meta mod-hide-sm">1121 LOC</span><span class="mod-meta mod-hide-sm">Test suite</span><span class="mod-meta">0 tests</span></summary><div class="mod-body"><p style="margin:0;font-size:0.8125rem;">Verification test file. <a href="https://github.com/Blood-Libs/mobi-ebook/blob/main/mobi_tests.blood" rel="noopener">View mobi_tests.blood on GitHub</a></p></div></details><details class="module-row" data-search="property_tests.blood test suite"><summary><span class="mod-file">property_tests.blood</span><span class="mod-meta mod-hide-sm">281 LOC</span><span class="mod-meta mod-hide-sm">Test suite</span><span class="mod-meta">0 tests</span></summary><div class="mod-body"><p style="margin:0;font-size:0.8125rem;">Verification test file. <a href="https://github.com/Blood-Libs/mobi-ebook/blob/main/property_tests.blood" rel="noopener">View property_tests.blood on GitHub</a></p></div></details>
+      </div>
+    </section>
+
+      
+        <section class="section" id="changelog">
+          <h2>Changelog</h2>
+          <div class="prose"><p>All notable changes to <code>mobi_ebook</code> (<code>Blood-Libs/mobi-ebook</code>) will be documented in this file.</p>
+<h2 id="chg-010---2026-12-31">[0.1.0] - 2026-12-31<a class="heading-anchor" href="#chg-010---2026-12-31" aria-label="Link to section">#</a></h2>
+<h3 id="chg-added">Added<a class="heading-anchor" href="#chg-added" aria-label="Link to section">#</a></h3>
+<ul><li><strong>PalmDB (PDB) zero-allocation framing (<code>pdb.blood</code>):</strong></li><li>78-byte PalmDB header and 8-byte record table parsing (<code>PdbView.parse</code>, <code>PdbView.parse_ebook</code>) with Topaz (<code>&quot;TPZ&quot;</code>) and KFX (<code>&quot;\xEADRMION\xEE&quot;</code>) detection, offset bounds/monotonicity validation, and compact 32-byte <code>@derive(Copy)</code> <code>RecordIter</code>.</li><li><strong>PalmDOC, MOBI &amp; EXTH metadata (<code>mobi.blood</code>, <code>exth.blood</code>):</strong></li><li>16-byte <code>PalmDocHeader</code> (<code>NoCompression</code>, <code>PalmDoc</code>, <code>HuffCdic</code>, <code>Encryption</code>).</li><li><code>MobiHeader</code> supporting minimal v2 (<code>&gt;= 96B</code>) through full v6/v8 (<code>&gt;= 232B</code>), all 76 official MOBI <code>Language</code> variants + ISO 639-1 codes + <code>sub_language_region</code> decoding, zero-copy <code>full_name</code>, DRM/EXTH flags, and <code>extra_record_data_flags</code>.</li><li>Zero-allocation <code>ExthView</code> and <code>ExthRecordIter</code> with 48 typed <code>ExthRecordType</code> variants, <code>find_first</code>, and <code>find_u32_be</code>.</li><li><strong>Compression, trailing-data &amp; text decoding (<code>compress.blood</code>, <code>reader.blood</code>):</strong></li><li>Exact <code>strip_trailing_data</code> for MOBI <code>extra_record_data_flags</code> (bits <code>1..15</code> backward variable-width integers + bit <code>0</code> multibyte UTF-8 overlap).</li><li>Pure-Blood PalmDOC LZ77 decoder (<code>palmdoc_decompress_into</code>, <code>palmdoc_decompress</code>) covering all 4 token classes with SIMD overlap-safe RLE via <code>std.bytes.SpareWriter.copy_within</code>, prefix isolation, and rollback on error, plus hash-chain LZ77 encoders (<code>palmdoc_compress</code>, <code>palmdoc_compress_compat</code>).</li><li>Full <code>HuffCdicDecoder</code> (<code>&quot;HUFF&quot;</code> <code>dict1</code>/<code>dict2</code> + <code>&quot;CDIC&quot;</code> phrase table) with memoized recursive expansion, cycle detection, <code>max_huff_depth</code>, and anti-zip-bomb <code>MobiLimits</code>.</li><li>Strict and lossy WHATWG Windows-1252 (<code>CP1252</code>) and UTF-8 decoders, plus embedded image inspection and extraction (<code>cover_record_index</code>, <code>thumb_record_index</code>, <code>image_count</code>, <code>image_record_bytes</code>, <code>extract_images</code>).</li><li><strong>Canonical container writer (<code>writer.blood</code>):</strong></li><li><code>MobiWriter</code> emitting valid <code>.mobi</code> (<code>&quot;BOOK&quot;</code>/<code>&quot;MOBI&quot;</code>, <code>NoCompression</code> or <code>PalmDoc</code> LZ77, UTF-8/CP1252, EXTH block, UTF-8 char-boundary-safe record splitting, embedded images, optional <code>FLIS</code>/<code>FCIS</code>/<code>EOF</code>) and plain PalmDOC <code>.prc</code> (<code>&quot;TEXt&quot;</code>/<code>&quot;REAd&quot;</code>).</li><li><strong>Verification suite (<code>mobi_tests.blood</code>, <code>property_tests.blood</code>):</strong></li><li>33 tests passing on the Blood BIR VM (<code>failed=0</code>, <code>refused=0</code>), including <code>@budget(max_heap_allocs: 0)</code> proofs for <code>PdbView</code>, <code>MobiView</code>, <code>ExthRecordIter</code>, <code>strip_trailing_data</code>, and <code>palmdoc_decompress_into</code>, upstream <code>mobi-rs</code> golden/fuzz regression tests, and <code>std.Tape</code> property/fuzz tests.</li></ul></div>
+        </section>
+
+      <section class="section" id="related">
+        <h2>Related Packages</h2>
+        <p class="section-lead">Category: Systems, Binaries &amp; Infra. Topics: blood, blood-lang, ebook, kindle, lz77, mobi, palmdoc, wasm32, zero-alloc, zero-unsafe.</p>
+        <div class="related-grid"><a class="pkg-card" href="../fb2-ebook/"><div class="pkg-card-top"><span class="pkg-name">fb2-ebook</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">FictionBook 2.0/2.1 (.fb2) XML e-book codec: SIMD XML scanner, zero-alloc Fb2Stream, full DOM + Base64 binary decoder, TOC/plaintext extractor &amp; canonical Fb2Writer</p></a><a class="pkg-card" href="../casbin/"><div class="pkg-card-top"><span class="pkg-name">casbin</span><span class="pkg-ver">v0.2.0</span></div><p class="pkg-desc">Apache Casbin PERM authorization engine (ACL, RBAC, RBAC with domains, ABAC, priority, keyMatch/ipMatch/globMatch/regexMatch)</p></a><a class="pkg-card" href="../purl-cpe/"><div class="pkg-card-top"><span class="pkg-name">purl-cpe</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">Package URL (purl-spec) and NIST CPE 2.3 (FS/URI + matcher) parser, validator, and canonicalizer for SBOMs</p></a><a class="pkg-card" href="../jiff/"><div class="pkg-card-top"><span class="pkg-name">jiff</span><span class="pkg-ver">v0.2.0</span></div><p class="pkg-desc">ISO 8601 / RFC 9557 IXDTF civil datetime, timestamp, Span, friendly duration, calendar arithmetic, and rounding engine</p></a><a class="pkg-card" href="../noodles-bio/"><div class="pkg-card-top"><span class="pkg-name">noodles-bio</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">Bioinformatics standard parsers &amp; writers: FASTA, FASTQ (Phred), VCF 4.3, GFF3, BED, and SAM/CIGAR</p></a><a class="pkg-card" href="../chess-pgn-fen/"><div class="pkg-card-top"><span class="pkg-name">chess-pgn-fen</span><span class="pkg-ver">v0.2.0</span></div><p class="pkg-desc">Perft-verified legal chess rules engine, FEN, PGN (SAN + RAV variations + NAG), UCI protocol, and Zobrist hashing</p></a></div>
+        <nav class="pager" aria-label="Adjacent packages"><a href="../erlang-etf/"><span class="pager-dir">Previous package</span><span class="pager-name">erlang-etf</span></a><a class="next" href="../ntfs-image/"><span class="pager-dir">Next package</span><span class="pager-name">ntfs-image</span></a></nav>
+      </section>
+    </div>
+    
+  </main>
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>
+        <strong>Blood-Libs</strong>: pure Blood (<span class="mono">caps: []</span>, 0 unsafe, freestanding <span class="mono">wasm32-unknown-unknown</span>) libraries.
+        <br>Updated 2027-01-01. Package license: MIT.
+      </div>
+      <div class="footer-links">
+        <a href="../">Catalog</a>
+        <a href="../benchmarks/" >Benchmarks</a>
+        <a href="./llms.txt">llms.txt</a>
+        <a href="https://github.com/Blood-Libs" rel="noopener">GitHub Org</a>
+      </div>
+    </div>
+  </footer>
+  <script src="./app.js" defer></script>
+</body>
+</html>

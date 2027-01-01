@@ -1,0 +1,28 @@
+# mobi-ebook (Blood-Libs)
+
+> Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-alloc Amazon Kindle (.mobi) & PalmDOC (.prc/PDB) e-book codec: PalmDOC LZ77, HUFF/CDIC, EXTH metadata, CP1252/UTF-8, trailing strip & MobiWriter
+
+- Version: v0.1.0
+- Package name: mobi_ebook
+- Install: `blood pkg add github:Blood-Libs/mobi-ebook@v0.1.0 --name mobi_ebook`
+- License: MIT
+- Purity: caps: [], 0 unsafe, freestanding wasm32-unknown-unknown
+- Category: Systems, Binaries & Infra
+- Repository: https://github.com/Blood-Libs/mobi-ebook
+- Docs: https://blood-libs.github.io/mobi-ebook/
+- Benchmarks: https://blood-libs.github.io/benchmarks/
+
+## Benchmark Summary (vs Rust 1.101, Ryzen 9 9950X3D)
+- Native x86_64: Blood 0.621 ms vs Rust 0.895 ms (1.44x Rust/Blood)
+- WASM32: Blood 0.732 ms vs Rust 1.063 ms
+- Native ELF: Blood 160.8 KiB vs Rust 354.2 KiB (-55%)
+- Peak RSS: Blood 1904 KiB vs Rust 3196 KiB (-40%)
+
+## Modules (7 source files, 4784 LOC, 16 pub fn)
+- `compress.blood` (771 LOC, 12 pub fn, 1 pub types)
+- `error.blood` (163 LOC, 0 pub fn, 25 pub types)
+- `exth.blood` (372 LOC, 0 pub fn, 4 pub types)
+- `mobi.blood` (761 LOC, 1 pub fn, 7 pub types)
+- `pdb.blood` (280 LOC, 2 pub fn, 5 pub types)
+- `reader.blood` (559 LOC, 1 pub fn, 1 pub types)
+- `writer.blood` (476 LOC, 0 pub fn, 1 pub types)
